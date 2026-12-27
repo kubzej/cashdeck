@@ -24,7 +24,7 @@ export async function getOverview({ walletIds, period, dateFrom, dateTo, search,
   return apiRequest<OverviewMetrics>(`/overview?${query.toString()}`, { signal })
 }
 
-export type OverviewSelectionTrend = { previous: { amountCzk: number }; series: Array<{ date: string; amountCzk: number }> }
+export type OverviewSelectionTrend = { previous: { amountCzk: number; dateFrom?: string; dateTo?: string }; series: Array<{ date: string; amountCzk: number }> }
 
 export async function getOverviewSelectionTrend({ type, id, walletIds, dateFrom, dateTo, granularity, search, signal }: { type: OverviewSelectionType; id?: string; walletIds?: string[]; dateFrom: string; dateTo: string; granularity: OverviewGranularity; search?: string; signal?: AbortSignal }) {
   const query = new URLSearchParams({ type, dateFrom, dateTo, granularity })

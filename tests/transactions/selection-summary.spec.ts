@@ -267,3 +267,22 @@ test('a stale in-flight overview response for an old search never overwrites a n
   await expect(summary).toContainText('21 400 Kč')
   await expect(summary).not.toContainText('1 Kč')
 })
+
+
+test('shows the calendar comparator date range alongside the exact cashflow delta', async ({ page }) => {
+  await mockAuthAndApi(page)
+  await page.clock.setFixedTime(new Date('2026-12-27T12:00:00+01:00'))
+  await mockOverviewApi(page, {
+    ...overviewFixture,
+    range: { ...overviewFixture.range, dateFrom: '2026-12-01', dateTo: '2026-12-27' },
+    flow: { incomeCzk: 50_000, expenseCzk: 19_185, cashflowCzk: 30_815 },
+  }, { previous: { amountCzk: 20_953, dateFrom: '2026-11-01', dateTo: '2026-11-30' }, series: [] })
+  await mockFeedApi(page)
+  await mockPlannedApi(page, [])
+  await page.goto('/')
+  await signIn(page)
+  const card = page.locator('.selection-summary')
+  await expect(card).toContainText(/\+30[\s\u00a0]815 Kč/)
+  await expect(card.locator('.selection-summary__trend')).toContainText(/\+9[\s\u00a0]862 Kč/)
+  await expect(card).toContainText('oproti 1.–30. 11. 2026')
+})

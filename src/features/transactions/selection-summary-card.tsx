@@ -42,6 +42,7 @@ export function SelectionSummaryCard({ filters, selection, search }: { filters: 
   const series = summary?.trend?.series ?? []
   const amountCzk = summary?.amountCzk ?? 0
   const delta = summary?.trend ? getTrendDelta(amountCzk, summary.trend.previous.amountCzk) : null
+  const comparisonLabel = formatComparisonLabel(summary?.trend?.previous)
   const transactionCount = summary?.transactionCount ?? 0
   const granularity = summary?.range.granularity ?? 'day'
 
@@ -55,7 +56,7 @@ export function SelectionSummaryCard({ filters, selection, search }: { filters: 
       delta={delta}
       series={series}
       granularity={granularity}
-      period={filters.period}
+      comparisonLabel={comparisonLabel}
     />
   }
 
@@ -71,15 +72,15 @@ export function SelectionSummaryCard({ filters, selection, search }: { filters: 
       delta={delta}
       series={series}
       granularity={granularity}
-      period={filters.period}
+      comparisonLabel={comparisonLabel}
     />
   }
 
   const count = transactionCount + (summary?.transferCount ?? 0)
-  return <SummaryCard icon={<Tags aria-hidden="true" />} title="Štítek" name={selection.name} meta={formatItemCount(count)} amountCzk={amountCzk} delta={delta} series={series} granularity={granularity} period={filters.period} />
+  return <SummaryCard icon={<Tags aria-hidden="true" />} title="Štítek" name={selection.name} meta={formatItemCount(count)} amountCzk={amountCzk} delta={delta} series={series} granularity={granularity} comparisonLabel={comparisonLabel} />
 }
 
-function SummaryCard({ icon, colorKey, title, name, meta, amountCzk, delta, series, granularity, period }: { icon: ReactNode; colorKey?: string; title: string; name?: string; meta: string; amountCzk: number; delta: TrendDelta | null; series: OverviewSelectionTrend['series']; granularity: OverviewGranularity; period: FeedFilterValue['period'] }) {
+function SummaryCard({ icon, colorKey, title, name, meta, amountCzk, delta, series, granularity, comparisonLabel }: { icon: ReactNode; colorKey?: string; title: string; name?: string; meta: string; amountCzk: number; delta: TrendDelta | null; series: OverviewSelectionTrend['series']; granularity: OverviewGranularity; comparisonLabel: string }) {
   return <Card padding="none" className="selection-summary">
     <div className="selection-summary__header">
       <span className={`selection-summary__icon ${colorKey ? `color-key--${colorKey}` : ''}`.trim()}>{icon}</span>
@@ -88,23 +89,26 @@ function SummaryCard({ icon, colorKey, title, name, meta, amountCzk, delta, seri
     </div>
     <div className="selection-summary__headline">
       <strong className={amountCzk < 0 ? 'selection-summary__amount selection-summary__amount--expense' : 'selection-summary__amount'}>{formatCzk(amountCzk, { signed: true })}</strong>
-      {delta ? <TrendNote delta={delta} period={period} /> : null}
+      {delta ? <TrendNote delta={delta} comparisonLabel={comparisonLabel} /> : null}
     </div>
-    <small className="selection-summary__meta">{meta}{delta?.comparable ? <span>{COMPARED_TO[period]}</span> : null}</small>
+    <small className="selection-summary__meta">{meta}{delta?.comparable ? <span>{comparisonLabel}</span> : null}</small>
     {series.length > 1 ? <Sparkline points={series} granularity={granularity} /> : null}
   </Card>
 }
 
-const COMPARED_TO: Record<FeedFilterValue['period'], string> = {
-  week: 'oproti minulému týdnu',
-  month: 'oproti minulému měsíci',
-  year: 'oproti minulému roku',
-  all: 'oproti předchozímu období',
-  custom: 'oproti předchozímu období',
+function formatComparisonLabel(previous: OverviewSelectionTrend['previous'] | undefined) {
+  if (!previous?.dateFrom || !previous.dateTo) return 'oproti předchozímu období'
+  const from = parseIsoDate(previous.dateFrom)
+  const to = parseIsoDate(previous.dateTo)
+  const full = (date: Date) => new Intl.DateTimeFormat('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric' }).format(date)
+  if (previous.dateFrom === previous.dateTo) return `oproti ${full(to)}`
+  if (from.getFullYear() === to.getFullYear() && from.getMonth() === to.getMonth()) return `oproti ${from.getDate()}.–${full(to)}`
+  if (from.getFullYear() === to.getFullYear()) return `oproti ${from.getDate()}. ${from.getMonth() + 1}. – ${full(to)}`
+  return `oproti ${full(from)} – ${full(to)}`
 }
 
-function TrendNote({ delta, period }: { delta: TrendDelta; period: FeedFilterValue['period'] }) {
-  const title = delta.comparable ? `${delta.label} ${COMPARED_TO[period]}` : delta.label
+function TrendNote({ delta, comparisonLabel }: { delta: TrendDelta; comparisonLabel: string }) {
+  const title = delta.comparable ? `${delta.label} ${comparisonLabel}` : delta.label
   return <span className={`selection-summary__trend selection-summary__trend--${delta.tone}`} title={title} aria-label={title}>
     {delta.tone === 'positive' ? <TrendingUp aria-hidden="true" /> : delta.tone === 'negative' ? <TrendingDown aria-hidden="true" /> : null}
     {delta.label}

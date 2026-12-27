@@ -3,7 +3,7 @@ import type { CategoryDirection, OverviewSelectionType } from '../catalog.js'
 import { getPragueToday } from '../recurring/schedule.js'
 import { financialEventsCte } from '../sql/financial-events.js'
 import { withWealthCache } from '../wealth-cache.js'
-import { assertOverviewBucketLimit, resolveOverviewGranularity, type OverviewGranularity, type OverviewInput, type OverviewSelectionInput } from './domain.js'
+import { assertOverviewBucketLimit, resolveOverviewGranularity, resolvePreviousOverviewRange, type OverviewGranularity, type OverviewInput, type OverviewSelectionInput } from './domain.js'
 import { escapeLikePattern } from '../parsing.js'
 
 export type OverviewCategory = {
@@ -40,7 +40,7 @@ export type OverviewMetrics = {
 }
 
 export type OverviewSelectionSeriesPoint = { date: string; amountCzk: number }
-export type OverviewSelectionTrend = { previous: { amountCzk: number }; series: OverviewSelectionSeriesPoint[] }
+export type OverviewSelectionTrend = { previous: { amountCzk: number; dateFrom?: string; dateTo?: string }; series: OverviewSelectionSeriesPoint[] }
 
 export type OverviewSummaryInput = OverviewInput & Pick<OverviewSelectionInput, 'type' | 'id'>
 export type OverviewSummary = {
@@ -86,13 +86,15 @@ export function createOverviewRepository(pool: Pool): OverviewRepository {
       const parameters = [userId, input.walletIds, dateFrom, dateTo, input.id, input.search === null ? null : escapeLikePattern(input.search)]
       const filter = selectionFilterSql(input.type)
       // Trend is an enhancement: one failed chart query must not hide a successful headline.
-      const trendPromise = Promise.all([
-        pool.query<{ amount_czk: string }>(selectionPreviousSql(filter), parameters),
+      const previousRange = resolvePreviousOverviewRange(input.period, dateFrom, dateTo)
+      const previousParameters = previousRange ? [userId, input.walletIds, previousRange.dateFrom, previousRange.dateTo, input.id, parameters[5]] : null
+      const trendPromise = previousRange && previousParameters ? Promise.all([
+        pool.query<{ amount_czk: string }>(selectionPreviousSql(filter, true), previousParameters),
         pool.query<{ bucket_date: string; amount_czk: string }>(selectionSeriesSql(filter, granularity), parameters),
       ]).then(([previous, series]) => ({
-        previous: { amountCzk: Number(previous.rows[0]?.amount_czk ?? '0') },
+        previous: { amountCzk: Number(previous.rows[0]?.amount_czk ?? '0'), ...previousRange },
         series: series.rows.map((row) => ({ date: row.bucket_date, amountCzk: Number(row.amount_czk) })),
-      })).catch(() => null)
+      })).catch(() => null) : Promise.resolve(null)
       const [headline, trend] = await Promise.all([
         pool.query<SelectionHeadlineRow>(selectionHeadlineSql(filter, input.type), parameters),
         trendPromise,
@@ -287,10 +289,15 @@ function selectionHeadlineSql(selectionFilter: string, type: OverviewSelectionTy
       and ${transactionSearchFilterSql('$6')}`
 }
 
-function selectionPreviousSql(selectionFilter: string) {
+function selectionPreviousSql(selectionFilter: string, explicitWindow = false) {
+  // The legacy selection endpoint still accepts a raw custom date range. The summary endpoint
+  // has an explicit calendar period and binds the already-resolved comparison window.
+  const previousWindow = explicitWindow
+    ? 'select $3::date as previous_from, $4::date as previous_to'
+    : 'select $3::date - (($4::date - $3::date) + 1) as previous_from, $3::date - 1 as previous_to'
   return `with ${walletScope()},
     previous_window as (
-      select $3::date - (($4::date - $3::date) + 1) as previous_from, $3::date - 1 as previous_to
+      ${previousWindow}
     ),
     filtered_transactions as (
       select t.id, t.amount_czk, t.category_id
