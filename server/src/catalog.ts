@@ -221,3 +221,4 @@ export type OverviewSelectionType = (typeof overviewSelectionTypes)[number]
 export const MAX_AMOUNT_CZK = 10_000_000_000
 export const MAX_NOTE_LENGTH = 2000
 export const MAX_NAME_LENGTH = 120
+export const MAX_SEARCH_LENGTH = 100

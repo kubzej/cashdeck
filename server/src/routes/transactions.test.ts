@@ -155,3 +155,20 @@ test('tells the user a referenced wallet is gone instead of claiming a delete wa
   expect(response.json()).toEqual({ error: 'Vybraná peněženka, kategorie nebo štítek už neexistuje.' })
   await app.close()
 })
+
+test('forwards a valid idempotency key and rejects malformed keys before invoking the repository', async () => {
+  const { app, repository } = await createTestApp()
+  const key = 'c00f7a6a-d0c1-4f08-9bd4-643415bef127'
+  const payload = { walletId, categoryId, amountCzk: 250, transactionDate: '2026-08-20', note: null, labelIds: [] }
+  const response = await app.inject({
+    method: 'POST', url: '/api/transactions', headers: { authorization: 'Bearer test-token', 'idempotency-key': key }, payload,
+  })
+  expect(response.statusCode).toBe(201)
+  expect(repository.createTransaction).toHaveBeenCalledWith(userId, payload, key)
+  const invalid = await app.inject({
+    method: 'POST', url: '/api/transactions', headers: { authorization: 'Bearer test-token', 'idempotency-key': 'invalid' }, payload,
+  })
+  expect(invalid.statusCode).toBe(400)
+  expect(repository.createTransaction).toHaveBeenCalledTimes(1)
+  await app.close()
+})

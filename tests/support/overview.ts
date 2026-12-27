@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import type { OverviewMetrics, OverviewSelectionTrend } from '../../src/features/overview/api'
+import type { OverviewMetrics, OverviewSelectionTrend, OverviewSummary } from '../../src/features/overview/api'
 import { rejectUnauthorized } from './authorization'
 
 export const overviewFixture: OverviewMetrics = {
@@ -38,6 +38,18 @@ export const overviewSelectionTrendFixture: OverviewSelectionTrend = {
   ],
 }
 
+export function summaryFromFixture(fixture: OverviewMetrics, trend: OverviewSelectionTrend | null, url: URL): OverviewSummary {
+  const type = url.searchParams.get('type')
+  const id = url.searchParams.get('id')
+  const category = type === 'category' ? fixture.categories.find((item) => item.id === id) : undefined
+  const label = type === 'label' ? fixture.labels.find((item) => item.id === id) : undefined
+  const amountCzk = type === 'category'
+    ? (category ? category.amountCzk * (category.direction === 'income' ? 1 : -1) : 0)
+    : type === 'label' ? (label ? label.incomeCzk - label.expenseCzk : 0) : fixture.flow.cashflowCzk
+  const transactionCount = type === 'category' ? category?.transactionCount ?? 0 : type === 'label' ? label?.transactionCount ?? 0 : fixture.categories.reduce((sum, item) => sum + item.transactionCount, 0)
+  return { range: fixture.range, amountCzk, transactionCount, transferCount: label?.transferCount ?? 0, category: category ? { iconKey: category.iconKey, colorKey: category.colorKey } : null, trend }
+}
+
 export type OverviewApiMock = {
   requests: () => URL[]
   selectionRequests: () => URL[]
@@ -53,6 +65,13 @@ export async function mockOverviewApi(page: Page, fixture: OverviewMetrics = ove
     if (await rejectUnauthorized(route)) return
     const url = new URL(route.request().url())
     const isSelection = url.pathname === '/api/overview/selection'
+    const isSummary = url.pathname === '/api/overview/summary'
+    if (isSummary && queuedFailure?.target === 'selection') {
+      queuedFailure = null
+      requests.push(url)
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(summaryFromFixture(fixture, null, url)) })
+      return
+    }
     if (queuedFailure && queuedFailure.target === (isSelection ? 'selection' : 'overview')) {
       const failure = queuedFailure
       queuedFailure = null
@@ -65,7 +84,7 @@ export async function mockOverviewApi(page: Page, fixture: OverviewMetrics = ove
       return
     }
     requests.push(url)
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(fixture) })
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(isSummary ? summaryFromFixture(fixture, selectionTrend, url) : fixture) })
   })
 
   return {

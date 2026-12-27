@@ -55,6 +55,7 @@ test('edits every wallet field and preserves the updated opening-balance date', 
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Rezerva' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Rezerva' }).click()
   await expect(page.getByRole('button', { name: '15. 1. 2022' })).toBeVisible()
 
@@ -76,6 +77,7 @@ test('edits every wallet field and preserves the updated opening-balance date', 
     openingBalanceDate: '2022-02-01',
   })
 
+  await page.getByRole('button', { name: 'Možnosti peněženky Nouzová rezerva' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Nouzová rezerva' }).click()
   await expect(page.getByRole('button', { name: '1. 2. 2022' })).toBeVisible()
 })
@@ -99,6 +101,7 @@ test('locks the opening balance and date after the wallet has activity', async (
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Běžný účet' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Běžný účet' }).click()
 
   await expect(page.getByLabel('Počáteční zůstatek')).toBeDisabled()
@@ -113,4 +116,22 @@ test('locks the opening balance and date after the wallet has activity', async (
     openingBalanceCzk: 150000,
     openingBalanceDate: '2022-01-15',
   })
+})
+
+test('protects an unsaved wallet draft when leaving the form', async ({ page }) => {
+  await mockAuthAndApi(page)
+  await mockWalletsApi(page)
+  await page.goto('/')
+  await signIn(page)
+
+  await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.locator('[data-slot="empty-state"]').getByRole('button', { name: 'Přidat peněženku' }).click()
+  await page.getByLabel('Název').fill('Rozpracovaná rezerva')
+  await page.getByRole('button', { name: 'Zpět na peněženky' }).click()
+  await expect(page.getByRole('alertdialog').getByText('Zahodit změny?')).toBeVisible()
+  await page.getByRole('button', { name: 'Pokračovat v úpravách' }).click()
+  await expect(page.getByLabel('Název')).toHaveValue('Rozpracovaná rezerva')
+  await page.getByRole('button', { name: 'Zpět na peněženky' }).click()
+  await page.getByRole('button', { name: 'Zahodit změny' }).click()
+  await expect(page.getByRole('heading', { name: 'Peněženky', exact: true })).toBeVisible()
 })

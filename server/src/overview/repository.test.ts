@@ -274,15 +274,32 @@ test('selection trend caps a range that reaches into the future at today, like t
   expect(query).toHaveBeenCalledTimes(2)
 })
 
-test('selection trend for a range that lies entirely in the future collapses to today', async () => {
+test('selection trend for a range that lies entirely in the future has no actual or comparison data', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-27T12:00:00+02:00'))
-  const query = vi.fn().mockResolvedValue({ rows: [] })
+  const query = vi.fn()
   const repository = createOverviewRepository({ query } as unknown as Pool)
 
-  await repository.getSelectionTrend('user-1', { type: 'total', id: null, walletIds: null, dateFrom: '2026-11-01', dateTo: '2026-11-30', granularity: 'day', search: null })
+  const result = await repository.getSelectionTrend('user-1', { type: 'total', id: null, walletIds: null, dateFrom: '2026-11-01', dateTo: '2026-11-30', granularity: 'day', search: null })
 
-  for (const [, parameters] of query.mock.calls) {
-    expect((parameters as unknown[]).slice(2, 4)).toEqual(['2026-10-27', '2026-10-27'])
-  }
+  expect(query).not.toHaveBeenCalled()
+  expect(result).toEqual({ previous: { amountCzk: 0 }, series: [] })
+})
+
+test('wholly future overview preserves the requested period and returns only a current wealth snapshot', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-27T12:00:00+02:00'))
+  const query = vi.fn()
+    .mockResolvedValueOnce({ rows: [{ earliest_activity_date: '2025-01-01' }] })
+    .mockResolvedValueOnce({ rows: [{ wealth_czk: '428600', change_czk: '21400', series: [{ date: '2026-10-27', value_czk: 428600 }] }] })
+  const repository = createOverviewRepository({ query } as unknown as Pool)
+
+  const result = await repository.getOverview('user-1', { walletIds: null, period: 'custom', dateFrom: '2026-11-01', dateTo: '2026-11-30', search: null })
+
+  expect(query).toHaveBeenCalledTimes(2)
+  expect(query.mock.calls[1][1]).toEqual(['user-1', null, '2026-10-27', '2026-10-27'])
+  expect(result.range).toEqual({ dateFrom: '2026-11-01', dateTo: '2026-11-30', earliestActivityDate: '2025-01-01', granularity: 'day', isFuture: true })
+  expect(result.wealth).toEqual({ amountCzk: 428_600, changeCzk: 0 })
+  expect(result.flow).toEqual({ incomeCzk: 0, expenseCzk: 0, cashflowCzk: 0 })
+  expect(result).toMatchObject({ wealthSeries: [], flowSeries: [], categories: [], labels: [] })
 })

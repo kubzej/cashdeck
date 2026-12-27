@@ -56,8 +56,8 @@ export async function reorderRecurringRules(ruleIds: string[]) {
   await apiRequest<void>('/recurring-rules/order', { method: 'PUT', body: JSON.stringify({ ruleIds }) })
 }
 
-export function createRecurringRule(input: RecurringRuleInput) {
-  return apiRequest<RecurringRule>('/recurring-rules', { method: 'POST', body: JSON.stringify(input) })
+export function createRecurringRule(input: RecurringRuleInput, key?: string) {
+  return apiRequest<RecurringRule>('/recurring-rules', { method: 'POST', ...(key ? { headers: { 'Idempotency-Key': key } } : {}), body: JSON.stringify(input) })
 }
 
 export function updateRecurringRule(ruleId: string, input: RecurringRuleInput) {

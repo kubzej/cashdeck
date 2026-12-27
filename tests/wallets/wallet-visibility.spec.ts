@@ -24,6 +24,7 @@ test('hides a wallet with history instead of deleting it, and it moves to the hi
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: `Možnosti peněženky ${walletWithHistory.name}` }).click()
   await page.getByRole('button', { name: `Spravovat peněženku ${walletWithHistory.name}` }).click()
 
   await expect(page.getByRole('button', { name: 'Smazat peněženku' })).toHaveCount(0)
@@ -79,6 +80,7 @@ test('shows an error and stays on the form when hiding a wallet fails', async ({
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: `Možnosti peněženky ${walletWithHistory.name}` }).click()
   await page.getByRole('button', { name: `Spravovat peněženku ${walletWithHistory.name}` }).click()
   walletApi.failNext('PATCH', { message: 'Skrytí je dočasně nedostupné.' })
   await page.getByRole('button', { name: 'Skrýt peněženku' }).click()
@@ -119,6 +121,7 @@ test('reorders visible wallets while a hidden wallet stays out of the drag list 
   await page.getByRole('button', { name: 'Peněženky' }).click()
   await expect(page.getByRole('listitem').filter({ hasText: hiddenWallet.name })).toHaveCount(0)
 
+  await page.getByRole('button', { name: 'Upravit pořadí' }).click()
   const source = page.getByRole('button', { name: `Změnit pořadí peněženky ${walletA.name}` })
   const target = page.getByRole('button', { name: `Změnit pořadí peněženky ${walletB.name}` })
   const sourceBox = await source.boundingBox()

@@ -1,6 +1,8 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCreationKey } from '../../lib/creation-key'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { CircleAlert, Scale } from 'lucide-react'
 import { Button } from '../../components/ui/button'
+import { useDraftGuard } from '../../components/draft-guard'
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { FeedbackState, FeedbackStateContent, FeedbackStateDescription, FeedbackStateIcon, FeedbackStateTitle } from '../../components/ui/feedback-state'
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field'
@@ -11,34 +13,40 @@ import { createBalanceAdjustment, type Wallet } from './api'
 
 export function BalanceAdjustmentDialog({ wallet, onOpenChange, onAdjusted }: { wallet: Wallet; onOpenChange: (open: boolean) => void; onAdjusted: () => void }) {
   const recordedBalance = wallet.currentBalanceCzk ?? wallet.openingBalanceCzk
+  const creationKey = useCreationKey()
   const [actualBalance, setActualBalance] = useState(() => formatWholeNumber(recordedBalance))
   const [hasDecimalInput, setHasDecimalInput] = useState(false)
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const parsedActualBalance = useMemo(() => parseSignedWholeCzk(actualBalance), [actualBalance])
   const difference = parsedActualBalance === null ? null : parsedActualBalance - recordedBalance
+  const writeInFlight = useRef(false)
+  const { requestLeave, dialog } = useDraftGuard(actualBalance !== formatWholeNumber(recordedBalance), isSubmitting)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (hasDecimalInput || parsedActualBalance === null || difference === 0) return
+    if (writeInFlight.current || hasDecimalInput || parsedActualBalance === null || difference === 0) return
+    writeInFlight.current = true
     setSubmissionError(null)
     setIsSubmitting(true)
     try {
-      await createBalanceAdjustment(wallet.id, parsedActualBalance)
+      await createBalanceAdjustment(wallet.id, parsedActualBalance, creationKey.forPayload({ walletId: wallet.id, actualBalanceCzk: parsedActualBalance }))
+      creationKey.clear()
       onAdjusted()
       onOpenChange(false)
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : 'Vyrovnání zůstatku se nepodařilo uložit.')
     } finally {
+      writeInFlight.current = false
       setIsSubmitting(false)
     }
   }
 
   const isInvalid = hasDecimalInput || (actualBalance.trim() !== '' && parsedActualBalance === null)
 
-  return <Dialog open onOpenChange={onOpenChange}>
+  return <><Dialog open onOpenChange={(open) => { if (!open && !writeInFlight.current) requestLeave(() => onOpenChange(false)) }}>
     <DialogContent size="sm" className="balance-adjustment-dialog">
-      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => void handleSubmit(event)} noValidate>
+      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => void handleSubmit(event)} noValidate aria-busy={isSubmitting}><fieldset className="contents" disabled={isSubmitting}>
         <DialogHeader>
           <DialogTitle>Vyrovnat zůstatek</DialogTitle>
           <DialogDescription>Porovnej evidovaný zůstatek se skutečným stavem peněženky {wallet.name}.</DialogDescription>
@@ -58,9 +66,9 @@ export function BalanceAdjustmentDialog({ wallet, onOpenChange, onAdjusted }: { 
           <DialogClose render={<Button type="button" variant="ghost" disabled={isSubmitting} />}>Zrušit</DialogClose>
           <Button type="submit" loading={isSubmitting} disabled={hasDecimalInput || parsedActualBalance === null || difference === 0}>Vyrovnat zůstatek</Button>
         </DialogFooter>
-      </form>
+      </fieldset></form>
     </DialogContent>
-  </Dialog>
+  </Dialog>{dialog}</>
 }
 
 function formatWholeNumber(value: number) { return new Intl.NumberFormat('cs-CZ').format(value) }

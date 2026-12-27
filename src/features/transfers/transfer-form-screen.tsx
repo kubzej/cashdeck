@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRightLeft } from 'lucide-react'
 import { MAX_NOTE_LENGTH } from '../../../server/src/catalog'
 import { Button } from '../../components/ui/button'
@@ -9,6 +9,8 @@ import { DeleteConfirmationDialog } from '../../components/delete-confirmation-d
 import { FormSubmissionError } from '../../components/form-submission-error'
 import { LoadError } from '../../components/load-error'
 import { ScreenHeader } from '../../components/screen-header'
+import { useDraftGuard } from '../../components/draft-guard'
+import { useCreationKey } from '../../lib/creation-key'
 import { Field, FieldError, FieldLabel } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
 import { Label as FormLabel } from '../../components/ui/label'
@@ -18,7 +20,7 @@ import { formatIsoDate, getPragueToday, parseIsoDate } from '../../lib/prague-da
 import { InlineLabelPicker } from '../labels/inline-label-picker'
 import { mergeLabels } from '../labels/label-chips'
 import { listLabels, type Label } from '../labels/api'
-import { listWallets, type Wallet } from '../wallets/api'
+import { listWalletCatalog, type WalletCatalogItem } from '../wallets/api'
 import { WalletPickerDialog } from '../wallets/wallet-picker-dialog'
 import { createTransfer, deleteTransfer, updateTransfer, type Transfer } from './api'
 import '../transactions/transactions.css'
@@ -34,17 +36,24 @@ type TransferFormValues = {
 
 type ValidationErrors = Partial<Record<'sourceWalletId' | 'destinationWalletId' | 'amountCzk' | 'transferDate', string>>
 
-export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: { transfer?: Transfer; onCancel: () => void; onSaved: () => void; onDeleted?: () => void }) {
+export function TransferFormScreen({ transfer, initialWalletId, requireWalletSelection = false, onCancel, onSaved, onDeleted, onOpenWalletSetup }: { transfer?: Transfer; initialWalletId?: string; requireWalletSelection?: boolean; onCancel: () => void; onSaved: () => void; onDeleted?: () => void; onOpenWalletSetup?: () => void }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [wallets, setWallets] = useState<Wallet[]>([])
+  const [wallets, setWallets] = useState<WalletCatalogItem[]>([])
   const [labels, setLabels] = useState<Label[]>([])
-  const [values, setValues] = useState<TransferFormValues>(() => initialValues(transfer))
+  const [baseline, setBaseline] = useState(() => initialValues(transfer, initialWalletId))
+  const [values, setValues] = useState<TransferFormValues>(() => initialValues(transfer, initialWalletId))
+  const [labelsAttempt, setLabelsAttempt] = useState(0)
+  const [labelsStatus, setLabelsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errors, setErrors] = useState<ValidationErrors>({})
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const writeInFlight = useRef(false)
+  const creationKey = useCreationKey()
+  const busy = isSubmitting || isDeleting
+  const { requestLeave, dialog } = useDraftGuard(JSON.stringify(values) !== JSON.stringify(baseline), busy)
 
   const sourceWallet = wallets.find((wallet) => wallet.id === values.sourceWalletId) ?? null
   const destinationWallet = wallets.find((wallet) => wallet.id === values.destinationWalletId) ?? null
@@ -56,18 +65,13 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
     async function loadFormData() {
       setStatus('loading')
       try {
-        const [walletResult, labelResult] = await Promise.all([listWallets(), listLabels({ limit: 8, sort: 'recent' })])
+        const walletResult = await listWalletCatalog()
         if (cancelled) return
         setWallets(walletResult.items)
-        setLabels(mergeLabels(transfer?.labels ?? [], labelResult.items))
-        setValues((current) => {
-          const sourceWalletId = current.sourceWalletId || walletResult.items[0]?.id || ''
-          return {
-            ...current,
-            sourceWalletId,
-            destinationWalletId: current.destinationWalletId || walletResult.items.find((wallet) => wallet.id !== sourceWalletId)?.id || '',
-          }
-        })
+        const sourceWalletId = transfer?.sourceWalletId ?? (initialWalletId ? walletResult.items.find((wallet) => wallet.id === initialWalletId)?.id ?? '' : requireWalletSelection ? '' : walletResult.items[0]?.id ?? '')
+        const destinationWalletId = transfer?.destinationWalletId ?? (sourceWalletId ? walletResult.items.find((wallet) => wallet.id !== sourceWalletId)?.id ?? '' : '')
+        setBaseline((current) => ({ ...current, sourceWalletId, destinationWalletId }))
+        setValues((current) => ({ ...current, sourceWalletId, destinationWalletId }))
         setStatus('ready')
       } catch {
         if (!cancelled) setStatus('error')
@@ -76,10 +80,28 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
 
     void loadFormData()
     return () => { cancelled = true }
-  }, [loadAttempt, transfer])
+  }, [loadAttempt, transfer, initialWalletId, requireWalletSelection])
+
+  useEffect(() => {
+    let cancelled = false
+    setLabelsStatus('loading')
+    void listLabels({ limit: 8, sort: 'recent' }).then((result) => {
+      if (!cancelled) {
+        setLabels((current) => mergeLabels(mergeLabels(transfer?.labels ?? [], current), result.items))
+        setLabelsStatus('ready')
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setLabels((current) => mergeLabels(transfer?.labels ?? [], current))
+        setLabelsStatus('error')
+      }
+    })
+    return () => { cancelled = true }
+  }, [labelsAttempt, transfer])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (writeInFlight.current || status !== 'ready') return
     const nextErrors: ValidationErrors = {}
     const amountCzk = parseAmountCzk(values.amountCzk)
     if (!values.sourceWalletId) nextErrors.sourceWalletId = 'Vyber odkud peníze převádíš.'
@@ -92,21 +114,25 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
     setSubmissionError(null)
     if (Object.keys(nextErrors).length > 0 || amountCzk === null) return
 
+    writeInFlight.current = true
     setIsSubmitting(true)
     try {
       const input = { sourceWalletId: values.sourceWalletId, destinationWalletId: values.destinationWalletId, amountCzk, transferDate: values.transferDate, note: values.note.trim() || null, labelIds: values.labelIds }
       if (transfer) await updateTransfer(transfer.id, input)
-      else await createTransfer(input)
+      else await createTransfer(input, creationKey.forPayload(input))
+      creationKey.clear()
       onSaved()
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : 'Převod se nepodařilo uložit.')
     } finally {
+      writeInFlight.current = false
       setIsSubmitting(false)
     }
   }
 
   async function handleDelete() {
-    if (!transfer || !onDeleted) return
+    if (!transfer || !onDeleted || writeInFlight.current) return
+    writeInFlight.current = true
     setDeleteError(null)
     setIsDeleting(true)
     try {
@@ -115,6 +141,7 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : 'Převod se nepodařilo smazat.')
     } finally {
+      writeInFlight.current = false
       setIsDeleting(false)
     }
   }
@@ -124,11 +151,12 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
       title={transfer ? 'Upravit převod' : 'Nový převod'}
       titleId="transfer-form-title"
       backLabel="Zpět na transakce"
-      onBack={onCancel}
-      action={transfer ? <DeleteConfirmationDialog title="Smazat převod?" description="Tento převod bude trvale smazán." triggerLabel="Smazat převod" isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
+      onBack={() => requestLeave(onCancel)}
+      backDisabled={busy}
+      action={transfer ? <DeleteConfirmationDialog title="Smazat převod?" description="Tento převod bude trvale smazán." triggerLabel="Smazat převod" disabled={busy} isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
     />
     {status === 'error' ? <LoadError title="Formulář se nepodařilo načíst" onRetry={() => setLoadAttempt((attempt) => attempt + 1)} /> : null}
-    {status !== 'error' ? <form className="transaction-form transfer-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+    {status !== 'error' ? <form className="transaction-form transfer-form" onSubmit={(event) => void handleSubmit(event)} noValidate aria-busy={busy}><fieldset className="transaction-form-fields" disabled={busy}>
       {submissionError ? <FormSubmissionError subject="Převod" action={transfer ? 'edit' : 'save'} message={submissionError} /> : null}
       <Card aria-label="Částka převodu" padding="none" className="transaction-amount-panel transfer-amount-panel">
         <div className="transfer-amount-panel__heading"><ArrowRightLeft aria-hidden="true" /><span>Převáděná částka</span></div>
@@ -146,7 +174,8 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
           <FieldError match={Boolean(errors.destinationWalletId)}>{errors.destinationWalletId}</FieldError>
         </Field>
       </div>
-      {status === 'loading' ? <div className="transaction-labels"><FormLabel>Štítky</FormLabel><Skeleton className="h-9 w-32" /></div> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
+      {labelsStatus === 'loading' ? <div className="transaction-labels"><FormLabel>Štítky</FormLabel><Skeleton className="h-9 w-32" /></div> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
+      {labelsStatus === 'error' ? <LoadError title="Nabídku štítků se nepodařilo načíst" layout="inline" onRetry={() => setLabelsAttempt((attempt) => attempt + 1)} /> : null}
       <section className="transaction-details" aria-label="Další podrobnosti">
         <Field invalid={Boolean(errors.transferDate)}>
           <FieldLabel>Datum</FieldLabel>
@@ -159,10 +188,11 @@ export function TransferFormScreen({ transfer, onCancel, onSaved, onDeleted }: {
         </Field>
       </section>
       <Button type="submit" size="lg" className="transaction-form-submit" loading={isSubmitting} disabled={status === 'loading' || wallets.length < 2}>{transfer ? 'Uložit změny' : 'Uložit převod'}</Button>
-      {wallets.length < 2 ? <p className="transaction-form-hint">Pro převod potřebuješ alespoň dvě peněženky.</p> : null}
+      {status === 'ready' && wallets.length < 2 ? <div className="transaction-form-setup"><p className="transaction-form-hint">Pro převod potřebuješ alespoň dvě peněženky.</p>{onOpenWalletSetup ? <Button type="button" variant="outline" onClick={() => requestLeave(onOpenWalletSetup)}>Přidat peněženku</Button> : null}</div> : null}
       {transfer && deleteError ? <FormSubmissionError subject="Převod" action="delete" message={deleteError} /> : null}
-    </form> : null}
+    </fieldset></form> : null}
+    {dialog}
   </section>
 }
 
-function initialValues(transfer?: Transfer): TransferFormValues { return { sourceWalletId: transfer?.sourceWalletId ?? '', destinationWalletId: transfer?.destinationWalletId ?? '', amountCzk: transfer ? String(transfer.amountCzk) : '', transferDate: transfer?.transferDate ?? getPragueToday(), note: transfer?.note ?? '', labelIds: transfer?.labels.map((label) => label.id) ?? [] } }
+function initialValues(transfer?: Transfer, initialWalletId?: string): TransferFormValues { return { sourceWalletId: transfer?.sourceWalletId ?? initialWalletId ?? '', destinationWalletId: transfer?.destinationWalletId ?? '', amountCzk: transfer ? String(transfer.amountCzk) : '', transferDate: transfer?.transferDate ?? getPragueToday(), note: transfer?.note ?? '', labelIds: transfer?.labels.map((label) => label.id) ?? [] } }

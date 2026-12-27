@@ -1,4 +1,5 @@
 import { getStoredSessionToken } from './session-token'
+import { invalidateCatalogsForWrite, setCatalogSession } from './catalog-cache'
 
 const apiUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, '')
 const pendingGetRequests = new Map<string, Promise<unknown>>()
@@ -77,7 +78,12 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}) {
     throw new Error('Nelze získat přístupový token.')
   }
 
-  if ((init.method ?? 'GET').toUpperCase() !== 'GET' || init.body || init.signal) return sendRequest<T>(`${apiUrl}${path}`, token, init)
+  if ((init.method ?? 'GET').toUpperCase() !== 'GET') {
+    invalidateCatalogsForWrite(path)
+    try { return await sendRequest<T>(`${apiUrl}${path}`, token, init) }
+    finally { invalidateCatalogsForWrite(path) }
+  }
+  if (init.body || init.signal) return sendRequest<T>(`${apiUrl}${path}`, token, init)
 
   const requestKey = `${token}:${path}`
   const pendingRequest = pendingGetRequests.get(requestKey) as Promise<T> | undefined
@@ -112,7 +118,7 @@ async function readResponse<T>(response: Response, token: string) {
   if (!response.ok) {
     // Only react if the rejected token is still the current one: a slow request sent before the
     // user unlocked again must not sign out the fresh session.
-    if (response.status === 401 && (await getStoredSessionToken()) === token) unauthorizedHandler?.()
+    if (response.status === 401 && (await getStoredSessionToken()) === token) { setCatalogSession(null); unauthorizedHandler?.() }
 
     const payload = await response.json().catch(() => null) as { error?: unknown; message?: unknown } | null
     const message = typeof payload?.message === 'string'

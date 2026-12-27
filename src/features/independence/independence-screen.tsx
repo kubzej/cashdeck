@@ -10,6 +10,7 @@ import { Skeleton } from '../../components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import { formatCzk } from '../../lib/format-czk'
 import { parseIsoDate } from '../../lib/prague-date'
+import { useChartCursor } from '../../lib/chart-cursor'
 import { WalletTypeIcon, walletTypeLabel } from '../wallets/wallet-type-icon'
 import { getIndependenceProgress, getIndependenceSettings, getIndependenceWealthSeries, listIrregularExpenses, type IndependenceProgress, type IndependenceSettings } from './api'
 import { CoastFirePanel } from './coast-fire-panel'
@@ -21,24 +22,51 @@ export function IndependenceScreen({ onOpenSettings }: { onOpenSettings: () => v
   const [progress, setProgress] = useState<IndependenceProgress | null>(null)
   const [series, setSeries] = useState<Array<{ date: string; amountCzk: number }>>([])
   const [settings, setSettings] = useState<IndependenceSettings | null>(null)
-  const [annualIrregularCzk, setAnnualIrregularCzk] = useState(0)
+  const [annualIrregularCzk, setAnnualIrregularCzk] = useState<number | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
+  const [seriesStatus, setSeriesStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [seriesAttempt, setSeriesAttempt] = useState(0)
+  const [settingsStatus, setSettingsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [irregularStatus, setIrregularStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [calculationAttempt, setCalculationAttempt] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
     setStatus('loading')
-    Promise.all([getIndependenceProgress(), getIndependenceWealthSeries(), getIndependenceSettings(), listIrregularExpenses()])
-      .then(([progressResult, seriesResult, settingsResult, irregularResult]) => {
-        if (controller.signal.aborted) return
-        setProgress(progressResult)
-        setSeries(seriesResult.points)
-        setSettings(settingsResult.settings)
-        setAnnualIrregularCzk(irregularResult.items.reduce((sum, item) => sum + item.amountCzk / item.frequencyYears, 0))
-        setStatus('ready')
-      })
-      .catch(() => { if (!controller.signal.aborted) setStatus('error') })
+    void getIndependenceProgress(controller.signal).then((result) => {
+      if (!controller.signal.aborted) { setProgress(result); setStatus('ready') }
+    }).catch(() => { if (!controller.signal.aborted) setStatus('error') })
     return () => controller.abort()
   }, [reloadToken])
+
+  const hasSettings = status === 'ready' && progress?.hasSettings
+  useEffect(() => {
+    if (!hasSettings) return
+    const controller = new AbortController()
+    setSeriesStatus('loading')
+    void getIndependenceWealthSeries(controller.signal).then((result) => {
+      if (!controller.signal.aborted) { setSeries(result.points); setSeriesStatus('ready') }
+    }).catch(() => { if (!controller.signal.aborted) setSeriesStatus('error') })
+    return () => controller.abort()
+  }, [hasSettings, seriesAttempt])
+
+  useEffect(() => {
+    if (!hasSettings) return
+    const controller = new AbortController()
+    setSettingsStatus('loading')
+    setIrregularStatus('loading')
+    void getIndependenceSettings(controller.signal).then((result) => {
+      if (controller.signal.aborted) return
+      setSettings(result.settings)
+      setSettingsStatus(result.settings ? 'ready' : 'error')
+    }).catch(() => { if (!controller.signal.aborted) setSettingsStatus('error') })
+    void listIrregularExpenses(controller.signal).then((result) => {
+      if (controller.signal.aborted) return
+      setAnnualIrregularCzk(result.items.reduce((sum, item) => sum + item.amountCzk / item.frequencyYears, 0))
+      setIrregularStatus('ready')
+    }).catch(() => { if (!controller.signal.aborted) setIrregularStatus('error') })
+    return () => controller.abort()
+  }, [hasSettings, calculationAttempt])
 
   return (
     <section className="independence-screen" aria-label="Nezávislost">
@@ -67,21 +95,21 @@ export function IndependenceScreen({ onOpenSettings }: { onOpenSettings: () => v
 
           <TabsContent value="overview">
             <div className="independence-screen-content">
+              <Card padding="sm" className="independence-target-card">
+                <CardContent className="independence-target-card__body">
+                  <span className="independence-target-card__label">Cílová částka v dnešních cenách</span>
+                  <strong className="independence-target-card__amount">{formatCzk(progress.independenceNumberCzk)}</strong>
+                  <div className="independence-target-card__meta">
+                    <span>Roční náklady dnes: {formatCzk(progress.annualExpensesCzk)}</span>
+                    {progress.futureAnnualExpensesCzk !== null && progress.yearsToAvailable ? <span>Odhad ročních nákladů za {formatYears(progress.yearsToAvailable)} v budoucích cenách: {formatCzk(progress.futureAnnualExpensesCzk)}</span> : null}
+                  </div>
+                </CardContent>
+              </Card>
               <div className="independence-progress-grid">
                 <ProgressCard label="Celkem" amountCzk={progress.totalWealthCzk} percent={progress.totalProgressPercent} years={progress.yearsToTotal} />
                 <ProgressCard label="Dostupné" amountCzk={progress.availableWealthCzk} percent={progress.availableProgressPercent} years={progress.yearsToAvailable} />
               </div>
-
-              <Card padding="sm" className="independence-target-card">
-                <CardContent className="independence-target-card__body">
-                  <span className="independence-target-card__label">Cílová částka</span>
-                  <strong className="independence-target-card__amount">{formatCzk(progress.independenceNumberCzk)}</strong>
-                  <div className="independence-target-card__meta">
-                    <span>roční náklady dnes: {formatCzk(progress.annualExpensesCzk)}</span>
-                    {progress.futureAnnualExpensesCzk !== null && progress.yearsToAvailable ? <span>roční náklady za {formatYears(progress.yearsToAvailable)}: {formatCzk(progress.futureAnnualExpensesCzk)}</span> : null}
-                  </div>
-                </CardContent>
-              </Card>
+              {settingsStatus === 'ready' && settings ? <p className="independence-projection-note">Čas k cíli je odhad při reálném výnosu {formatPercent(settings.expectedRealReturnPercent)} a inflaci {formatPercent(settings.inflationRatePercent)}. Nejde o garantovaný výsledek.</p> : null}
 
               {progress.wealthByType.length > 0 ? (
                 <section className="independence-wealth-by-type" aria-label="Rozložení podle typu peněženky">
@@ -93,11 +121,13 @@ export function IndependenceScreen({ onOpenSettings }: { onOpenSettings: () => v
               {progress.returnSensitivity.length > 0 ? (
                 <section className="independence-sensitivity" aria-label="Citlivost cíle na očekávaný výnos">
                   <h2>Citlivost na výnos</h2>
-                  <ReturnSensitivityList entries={progress.returnSensitivity} ownReturnPercent={settings?.expectedRealReturnPercent ?? null} />
+                  <ReturnSensitivityList entries={progress.returnSensitivity} ownReturnPercent={settingsStatus === 'ready' ? settings?.expectedRealReturnPercent ?? null : null} />
                 </section>
               ) : null}
 
-              {series.length > 1 ? (
+              {seriesStatus === 'loading' ? <div aria-busy="true" aria-label="Načítání vývoje jmění"><Skeleton className="h-28 w-full" /></div> : null}
+              {seriesStatus === 'error' ? <LoadError title="Vývoj jmění se nepodařilo načíst" layout="inline" onRetry={() => setSeriesAttempt((attempt) => attempt + 1)} /> : null}
+              {seriesStatus === 'ready' && series.length > 1 ? (
                 <section className="independence-wealth-trend" aria-label="Vývoj investičního jmění za posledních 12 měsíců">
                   <h2>Vývoj investičního jmění</h2>
                   <WealthTrendChart points={series} />
@@ -107,13 +137,17 @@ export function IndependenceScreen({ onOpenSettings }: { onOpenSettings: () => v
           </TabsContent>
 
           <TabsContent value="whatif">
-            {settings ? (
+            {settingsStatus === 'error' || irregularStatus === 'error' ? <LoadError title="Kalkulačku se nepodařilo načíst" onRetry={() => setCalculationAttempt((attempt) => attempt + 1)} /> : null}
+            {settingsStatus !== 'error' && irregularStatus !== 'error' && (settingsStatus === 'loading' || irregularStatus === 'loading') ? <div aria-busy="true" aria-label="Načítání kalkulačky"><Skeleton className="h-28 w-full" /></div> : null}
+            {settingsStatus === 'ready' && irregularStatus === 'ready' && settings && annualIrregularCzk !== null ? (
               <WhatIfPanel totalWealthCzk={progress.totalWealthCzk} independenceNumberCzk={progress.independenceNumberCzk} annualIrregularCzk={annualIrregularCzk} settings={settings} />
             ) : null}
           </TabsContent>
 
           <TabsContent value="coastFire">
-            {settings ? (
+            {settingsStatus === 'error' ? <LoadError title="Coast FIRE se nepodařilo načíst" onRetry={() => setCalculationAttempt((attempt) => attempt + 1)} /> : null}
+            {settingsStatus === 'loading' ? <div aria-busy="true" aria-label="Načítání Coast FIRE"><Skeleton className="h-28 w-full" /></div> : null}
+            {settingsStatus === 'ready' && settings ? (
               <CoastFirePanel
                 totalWealthCzk={progress.totalWealthCzk}
                 independenceNumberCzk={progress.independenceNumberCzk}
@@ -139,7 +173,7 @@ function WealthByTypeList({ entries, totalCzk }: { entries: IndependenceProgress
               <li key={entry.walletType} className="independence-wealth-by-type__item">
                 <WalletTypeIcon walletType={entry.walletType} className="independence-wealth-by-type__icon" />
                 <span className="independence-wealth-by-type__label">{walletTypeLabel(entry.walletType)}</span>
-                <span className="independence-wealth-by-type__amount">{formatCzk(entry.amountCzk)}</span>
+                <span className="independence-wealth-by-type__amount">{formatCzk(entry.amountCzk, { signed: entry.amountCzk < 0 })}</span>
                 <span className="independence-wealth-by-type__percent">{formatPercent(Math.max(0, percent))}</span>
               </li>
             )
@@ -172,7 +206,7 @@ function ProgressCard({ label, amountCzk, percent, years }: { label: string; amo
     <Card padding="sm" className="independence-progress-card">
       <CardContent className="independence-progress-card__body">
         <span className="independence-progress-card__label">{label}</span>
-        <strong className="independence-progress-card__amount">{formatCzk(amountCzk)}</strong>
+        <strong className="independence-progress-card__amount">{formatCzk(amountCzk, { signed: amountCzk < 0 })}</strong>
         <div className="independence-progress-card__bar"><i style={{ '--independence-progress-size': `${clampedPercent}%` } as CSSProperties} /></div>
         <span className="independence-progress-card__percent">{formatPercent(Math.max(0, percent))}</span>
         <span className="independence-progress-card__years">{years === null ? 'bez projekce' : years === 0 ? 'už teď' : `za ${formatYears(years)} (cca ${targetYear(years)})`}</span>
@@ -182,7 +216,8 @@ function ProgressCard({ label, amountCzk, percent, years }: { label: string; amo
 }
 
 function WealthTrendChart({ points }: { points: Array<{ date: string; amountCzk: number }> }) {
-  const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const { activeIndex, sliderProps } = useChartCursor(points.length, 'endpoints')
+  if (!points.length) return null
   const values = points.map((point) => point.amountCzk)
   const min = Math.min(...values, 0)
   const max = Math.max(...values, 1)
@@ -190,43 +225,21 @@ function WealthTrendChart({ points }: { points: Array<{ date: string; amountCzk:
   const coordinates = points.map((point, index) => getChartPoint(point.amountCzk, index, points.length, min, span))
   const activePoint = activeIndex === null ? null : points[activeIndex]
   const activeCoordinates = activeIndex === null ? null : parseChartCoordinates(coordinates[activeIndex])
+  const sliderPoint = points[activeIndex ?? 0]
 
   return (
     <Card padding="none" className="independence-wealth-trend__chart">
-      <div className="independence-wealth-trend__legend"><span>{formatCzk(max)}</span><span>{formatCzk(min)}</span></div>
-      <svg
-        viewBox="0 0 300 148"
-        role="img"
-        aria-label={`Investiční jmění od ${formatMonth(points[0].date)} do ${formatMonth(points.at(-1)?.date ?? points[0].date)}`}
-        onPointerDown={(event) => {
-          const bounds = event.currentTarget.getBoundingClientRect()
-          const x = (event.clientX - bounds.left) / bounds.width * 300
-          const closestIndex = coordinates.reduce((closest, coordinate, index) => Math.abs(parseChartCoordinates(coordinate).x - x) < Math.abs(parseChartCoordinates(coordinates[closest]).x - x) ? index : closest, 0)
-          setActiveIndex(closestIndex)
-        }}
-      >
-        <line x1="0" x2="300" y1="132" y2="132" /><line x1="0" x2="300" y1="82" y2="82" /><line x1="0" x2="300" y1="32" y2="32" />
-        <polyline points={coordinates.join(' ')} />
-        {coordinates.map((coordinate, index) => {
-          const { x, y } = parseChartCoordinates(coordinate)
-          return <circle key={points[index].date} className="independence-wealth-trend__point-hit" cx={x} cy={y} r="9" tabIndex={0} role="button" aria-label={`${formatMonth(points[index].date)}: ${formatCzk(points[index].amountCzk)}`} onFocus={() => setActiveIndex(index)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setActiveIndex(index) } }} />
-        })}
-        {activePoint && activeCoordinates ? <ChartSvgTooltip x={activeCoordinates.x} y={activeCoordinates.y} label={formatMonth(activePoint.date)} value={formatCzk(activePoint.amountCzk)} /> : null}
-      </svg>
+      <div className="independence-wealth-trend__legend"><span>Max. {formatCzk(max)}</span><span>Min. {formatCzk(min, { signed: min < 0 })}</span></div>
+      <div className="independence-wealth-trend__touch focus-ring" {...sliderProps('Vývoj investičního jmění', `${formatMonth(sliderPoint.date)}: ${formatCzk(sliderPoint.amountCzk, { signed: sliderPoint.amountCzk < 0 })}`)}>
+        <svg viewBox="0 0 300 148" aria-hidden="true" preserveAspectRatio="none">
+          <line x1="0" x2="300" y1="132" y2="132" /><line x1="0" x2="300" y1="82" y2="82" /><line x1="0" x2="300" y1="32" y2="32" />
+          <polyline points={coordinates.join(' ')} />
+          {activeCoordinates ? <circle className="independence-wealth-trend__active-point" cx={activeCoordinates.x} cy={activeCoordinates.y} r="4" /> : null}
+        </svg>
+        {activePoint ? <div className="independence-wealth-trend__tooltip"><span>{formatMonth(activePoint.date)}</span><strong>{formatCzk(activePoint.amountCzk, { signed: activePoint.amountCzk < 0 })}</strong></div> : null}
+      </div>
       <div className="independence-wealth-trend__dates"><span>{formatMonth(points[0].date)}</span><span>{formatMonth(points.at(-1)?.date ?? points[0].date)}</span></div>
     </Card>
-  )
-}
-
-function ChartSvgTooltip({ x, y, label, value }: { x: number; y: number; label: string; value: string }) {
-  const tooltipX = Math.max(60, Math.min(240, x))
-  const tooltipY = Math.max(28, y - 18)
-  return (
-    <g className="independence-wealth-trend__tooltip" transform={`translate(${tooltipX} ${tooltipY})`} pointerEvents="none">
-      <rect x="-58" y="-20" width="116" height="36" rx="6" />
-      <text x="0" y="-7" textAnchor="middle">{label}</text>
-      <text x="0" y="8" textAnchor="middle">{value}</text>
-    </g>
   )
 }
 

@@ -90,6 +90,33 @@ export function assertOverviewBucketLimit(dateFrom: string, dateTo: string, gran
   }
 }
 
+/** Calendar tabs compare the entire previous calendar period, even when the current one is
+ * capped at today. Arbitrary custom ranges compare the immediately preceding equal-length
+ * window. The actual dates travel with the trend so the UI never mislabels its comparator.
+ */
+export function resolvePreviousOverviewRange(period: FeedPeriod, dateFrom: string, dateTo: string) {
+  const from = new Date(`${dateFrom}T00:00:00Z`)
+  const to = new Date(`${dateTo}T00:00:00Z`)
+  const previousTo = new Date(from)
+  previousTo.setUTCDate(previousTo.getUTCDate() - 1)
+  const previousFrom = new Date(from)
+  const span = daysBetween(dateFrom, dateTo) + 1
+  if (period === 'month' && from.getUTCDate() === 1 && from.getUTCFullYear() === to.getUTCFullYear() && from.getUTCMonth() === to.getUTCMonth()) {
+    previousFrom.setUTCMonth(previousFrom.getUTCMonth() - 1)
+  } else if (period === 'year' && from.getUTCMonth() === 0 && from.getUTCDate() === 1 && from.getUTCFullYear() === to.getUTCFullYear()) {
+    previousFrom.setUTCFullYear(previousFrom.getUTCFullYear() - 1)
+  } else if (period === 'week' && from.getUTCDay() === 1 && span <= 7) {
+    previousFrom.setUTCDate(previousFrom.getUTCDate() - 7)
+  } else {
+    previousFrom.setUTCDate(previousFrom.getUTCDate() - span)
+  }
+  // There is no comparable application date before year 0001. Suppress the trend rather than
+  // passing an invalid ISO date to PostgreSQL for exceptionally broad custom ranges.
+  if (previousTo.getUTCFullYear() < 1) return null
+  if (previousFrom.getUTCFullYear() < 1) return { dateFrom: '0001-01-01', dateTo: previousTo.toISOString().slice(0, 10) }
+  return { dateFrom: previousFrom.toISOString().slice(0, 10), dateTo: previousTo.toISOString().slice(0, 10) }
+}
+
 function daysBetween(dateFrom: string, dateTo: string) {
   return Math.max(0, Math.round((Date.parse(`${dateTo}T00:00:00Z`) - Date.parse(`${dateFrom}T00:00:00Z`)) / 86_400_000))
 }

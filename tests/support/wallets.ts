@@ -58,6 +58,12 @@ export async function mockWalletsApi(page: Page, initialWallets: WalletFixture[]
 
     if (await fulfillFailure(route, failures)) return
 
+    if (request.method() === 'GET' && pathname === '/api/wallets/catalog') {
+      const items = wallets.filter((wallet) => !wallet.isHidden).map(({ id, name, colorKey, walletType, openingBalanceDate, isHidden }) => ({ id, name, colorKey, walletType, openingBalanceDate, isHidden }))
+      await route.fulfill(json({ items }))
+      return
+    }
+
     if (request.method() === 'GET' && pathname === '/api/wallets') {
       const includeHidden = url.searchParams.get('includeHidden') === 'true'
       const items = includeHidden ? wallets : wallets.filter((wallet) => !wallet.isHidden)

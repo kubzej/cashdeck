@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify'
 import type { AuthGuard } from '../auth.js'
+import { parseIdempotencyKey } from '../idempotency.js'
 import { parseIndependenceSettingsInput, parseIrregularExpenseInput, parseIrregularExpenseUpdateInput } from '../independence/domain.js'
 import type { IndependenceRepository } from '../independence/repository.js'
 import { DomainError, parseUuid } from '../management/domain.js'
@@ -21,7 +22,11 @@ export function createIndependenceRoutes(repository: IndependenceRepository, req
     })
 
     app.post('/api/independence/irregular-expenses', { preHandler: requireAuth }, async (request, reply) => {
-      const item = await repository.createIrregularExpense(request.authUser.id, parseIrregularExpenseInput(request.body))
+      const input = parseIrregularExpenseInput(request.body)
+      const key = parseIdempotencyKey(request.headers['idempotency-key'])
+      const item = key
+        ? await repository.createIrregularExpense(request.authUser.id, input, key)
+        : await repository.createIrregularExpense(request.authUser.id, input)
       return reply.code(201).send(item)
     })
 

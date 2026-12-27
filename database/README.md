@@ -30,3 +30,23 @@ only as the restricted `cashdeck_app` role; it never applies schema changes.
   job to this repository.
 - Prepare rollback as a separately reviewed forward migration. Do not attempt
   an unreviewed destructive rollback directly in production.
+
+## Release note: 0008 financial write receipts (pending review)
+
+Before deploying a release that sends idempotency keys, apply
+`0008_financial_write_receipts.sql` as schema owner using the manual workflow
+above, then deploy the compatible API, then the frontend. The migration is
+additive; older clients that omit a key retain the existing request behavior.
+No production database was modified as part of this change.
+
+Receipts are scoped to one user and operation, contain the hash of the parsed
+request and the opaque resource UUID, and are committed atomically with the
+financial write. No financial response, amount, note or label is copied into
+the receipt: a repeated request resolves to the same current resource. An
+explicit record deletion atomically removes the resource reference and marks
+the receipt as deleted. A late retry returns a conflict rather than silently
+recreating the deleted record.
+
+Keys and hashes are retained indefinitely for safe late retries. Do not purge
+receipts without an explicit retention/retry policy. No automated migration or
+receipt cleanup job is added.

@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import type { CategoryDirection } from '../catalog.js'
 import { withTransaction } from '../database.js'
+import { createdReceipt, deleteFinancialResource, requiredReceiptId, withIdempotentCreation } from '../idempotency.js'
 import { DomainError } from '../management/domain.js'
 import { assertForwardSchedule, type RecurringRuleInput, type RecurringRuleKind } from './domain.js'
 import { getNextOccurrenceDate, getPragueToday, isRecurringOccurrenceDue, isRecurringRuleEnded, type RecurringFrequency } from './schedule.js'
@@ -44,7 +45,7 @@ export type RecurringGenerationResult = {
 
 export type RecurringRuleRepository = {
   listRules(userId: string): Promise<RecurringRule[]>
-  createRule(userId: string, input: RecurringRuleInput, today: string): Promise<RecurringRule>
+  createRule(userId: string, input: RecurringRuleInput, today: string, key?: string): Promise<RecurringRule>
   updateRule(userId: string, ruleId: string, input: RecurringRuleInput, today: string): Promise<RecurringRule | null>
   deleteRule(userId: string, ruleId: string): Promise<boolean>
   reorderRules(userId: string, ruleIds: string[]): Promise<void>
@@ -104,8 +105,11 @@ export function createRecurringRuleRepository(pool: Pool): RecurringRuleReposito
       return result.rows.map(toRule)
     },
 
-    async createRule(userId, input, today = getPragueToday()) {
-      const { rule, generated } = await withTransaction(pool, async (client) => {
+    async createRule(userId, input, today = getPragueToday(), key) {
+      const { rule, generated } = await withIdempotentCreation(pool, userId, 'recurring-rule', key, input, async (client) => {
+        // Keyed retries may arrive after midnight. Only validate a *new* schedule here,
+        // once the receipt has been claimed; replay never creates another rule.
+        if (key) assertForwardSchedule(input.nextOccurrenceDate, input.endsOn, today)
         await assertLabelsExist(client, userId, input.labelIds)
         const created = await client.query<{ id: string }>(
           `with next_order as (
@@ -128,7 +132,7 @@ export function createRecurringRuleRepository(pool: Pool): RecurringRuleReposito
         await replaceRuleLabels(client, userId, ruleId, input.labelIds)
         const generation = await materializeDueOccurrences(client, today, ruleId)
         return { rule: await requireRule(client, userId, ruleId), generated: generatedCount(generation) }
-      })
+      }, (result) => createdReceipt(result.rule.id), async (client, receipt) => ({ rule: await requireRule(client, userId, requiredReceiptId(receipt)), generated: 0 }))
       if (generated > 0) invalidateWealthCache()
       return rule
     },
@@ -196,11 +200,7 @@ export function createRecurringRuleRepository(pool: Pool): RecurringRuleReposito
     },
 
     async deleteRule(userId, ruleId) {
-      const result = await pool.query(
-        `delete from recurring_rules where user_id = $1 and id = $2 returning id`,
-        [userId, ruleId],
-      )
-      return Boolean(result.rows[0])
+      return deleteFinancialResource(pool, userId, 'recurring-rule', ruleId)
     },
 
     async reorderRules(userId, ruleIds) {

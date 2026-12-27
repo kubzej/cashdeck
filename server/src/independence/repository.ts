@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { createdReceipt, deleteFinancialResource, requiredReceiptId, withIdempotentCreation } from '../idempotency.js'
 import { DomainError, type WalletType } from '../management/domain.js'
 import { financialEventsCte } from '../sql/financial-events.js'
 import { withWealthCache } from '../wealth-cache.js'
@@ -48,7 +49,7 @@ export type IndependenceRepository = {
   getSettings(userId: string): Promise<IndependenceSettings | null>
   upsertSettings(userId: string, input: IndependenceSettingsInput): Promise<IndependenceSettings>
   listIrregularExpenses(userId: string): Promise<IrregularExpense[]>
-  createIrregularExpense(userId: string, input: IrregularExpenseInput): Promise<IrregularExpense>
+  createIrregularExpense(userId: string, input: IrregularExpenseInput, key?: string): Promise<IrregularExpense>
   updateIrregularExpense(userId: string, id: string, input: Partial<IrregularExpenseInput>): Promise<IrregularExpense | null>
   deleteIrregularExpense(userId: string, id: string): Promise<boolean>
   getProgress(userId: string): Promise<IndependenceProgress>
@@ -322,20 +323,32 @@ export function createIndependenceRepository(pool: Pool): IndependenceRepository
       return result.rows.map(toIrregularExpense)
     },
 
-    async createIrregularExpense(userId, input) {
-      const result = await pool.query<IrregularExpenseRow>(
-        `with next_order as (
-           select coalesce(max(sort_order) + 1, 0) as sort_order
-           from independence_irregular_expenses
-           where user_id = $1
-         )
-         insert into independence_irregular_expenses (user_id, name, amount_czk, frequency_years, sort_order)
-         select $1, $2, $3, $4, next_order.sort_order
-         from next_order
-         returning id, name, amount_czk, frequency_years, sort_order`,
-        [userId, input.name, input.amountCzk, input.frequencyYears],
-      )
-      return toIrregularExpense(result.rows[0])
+    async createIrregularExpense(userId, input, key) {
+      const create = async (queryable: Pick<Pool, 'query'>) => {
+        const result = await queryable.query<IrregularExpenseRow>(
+          `with next_order as (
+             select coalesce(max(sort_order) + 1, 0) as sort_order
+             from independence_irregular_expenses
+             where user_id = $1
+           )
+           insert into independence_irregular_expenses (user_id, name, amount_czk, frequency_years, sort_order)
+           select $1, $2, $3, $4, next_order.sort_order
+           from next_order
+           returning id, name, amount_czk, frequency_years, sort_order`,
+          [userId, input.name, input.amountCzk, input.frequencyYears],
+        )
+        return toIrregularExpense(result.rows[0])
+      }
+      return key ? withIdempotentCreation(pool, userId, 'irregular-expense', key, input, create,
+        (result) => createdReceipt(result.id),
+        async (client, receipt) => {
+          const result = await client.query<IrregularExpenseRow>(
+            'select id, name, amount_czk, frequency_years, sort_order from independence_irregular_expenses where user_id = $1 and id = $2', [userId, requiredReceiptId(receipt)],
+          )
+          if (!result.rows[0]) throw new DomainError(409, 'Původní nepravidelný výdaj už neexistuje.')
+          return toIrregularExpense(result.rows[0])
+        },
+      ) : create(pool)
     },
 
     async updateIrregularExpense(userId, id, input) {
@@ -363,8 +376,7 @@ export function createIndependenceRepository(pool: Pool): IndependenceRepository
     },
 
     async deleteIrregularExpense(userId, id) {
-      const result = await pool.query('delete from independence_irregular_expenses where user_id = $1 and id = $2', [userId, id])
-      return (result.rowCount ?? 0) > 0
+      return deleteFinancialResource(pool, userId, 'irregular-expense', id)
     },
 
     async getProgress(userId) {

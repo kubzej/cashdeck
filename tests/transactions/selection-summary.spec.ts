@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { mockAuthAndApi, signIn } from '../support/auth'
 import { mockFeedApi } from '../support/feed'
 import { mockPlannedApi } from '../support/planned'
-import { mockOverviewApi, overviewFixture, overviewSelectionTrendFixture } from '../support/overview'
+import { mockOverviewApi, overviewFixture, overviewSelectionTrendFixture, summaryFromFixture } from '../support/overview'
 
 test('renders a bar per bucket in the selection trend chart', async ({ page }) => {
   await mockAuthAndApi(page)
@@ -41,7 +41,8 @@ test('gives a zero-activity bucket a visibly shorter bar than an active one', as
   await expect(bars).toHaveCount(2)
   const [zeroBar, activeBar] = await Promise.all([bars.nth(0).boundingBox(), bars.nth(1).boundingBox()])
   if (!zeroBar || !activeBar) throw new Error('Sparkline bar není viditelný.')
-  expect(activeBar.height).toBeGreaterThan(zeroBar.height * 2)
+  expect(zeroBar.height).toBe(0)
+  expect(activeBar.height).toBeGreaterThan(0)
 })
 
 test('shows a tooltip with the bucket amount when a sparkline bar is tapped, and hides it on a second tap', async ({ page }) => {
@@ -58,7 +59,7 @@ test('shows a tooltip with the bucket amount when a sparkline bar is tapped, and
   const tooltip = page.locator('.selection-summary__sparkline-tooltip')
   await expect(tooltip).toHaveCount(0)
 
-  const bars = page.locator('.selection-summary__sparkline button')
+  const bars = page.locator('.selection-summary__sparkline > span')
   await bars.last().click()
   await expect(tooltip).toBeVisible()
   await expect(tooltip).toContainText('-18 500 Kč')
@@ -129,7 +130,7 @@ test('still shows the headline amount when the trend and chart fail to load', as
   await expect(summary.locator('.selection-summary__sparkline')).toHaveCount(0)
 })
 
-test('shows a "Celkem" summary with the same trend pill and graph a category/label selection gets — not a lesser version of the card', async ({ page }) => {
+test('shows a "Čistý tok" summary with the same trend pill and graph a category/label selection gets — not a lesser version of the card', async ({ page }) => {
   await mockAuthAndApi(page)
   await mockOverviewApi(page)
   await mockFeedApi(page)
@@ -138,12 +139,12 @@ test('shows a "Celkem" summary with the same trend pill and graph a category/lab
   await signIn(page)
 
   const summary = page.locator('.selection-summary')
-  await expect(summary).toContainText('Celkem')
+  await expect(summary).toContainText('Čistý tok')
   await expect(summary).toContainText('21 400 Kč')
   // Same meta format as a category/label selection — a transaction count, not an income/expense
   // breakdown. overviewFixture's categories sum to 2 + 8 + 1 = 11 transactions.
   await expect(summary.locator('.selection-summary__meta')).toContainText('11 transakcí')
-  // No redundant second title next to the "Celkem" kicker — unlike a category/label selection,
+  // No redundant second title next to the "Čistý tok" kicker — unlike a category/label selection,
   // there's no more specific name to show alongside it.
   await expect(summary.locator('.selection-summary__name')).toHaveCount(0)
   // 21 400 Kč this period vs -21 000 Kč (overviewSelectionTrendFixture.previous) the last one.
@@ -173,11 +174,11 @@ test('debounces search typing into a single request, and settles the summary car
   expect(feedApi.requests().at(-1)?.searchParams.get('search')).toBe('Oneplay')
 
   // With no category/label picked, search itself becomes the shown selection — same "type of
-  // filter, plus its value" shape as Kategorie/Štítek, not a separate "Celkem" look.
+  // filter, plus its value" shape as Kategorie/Štítek, not a separate "Čistý tok" look.
   const summary = page.locator('.selection-summary')
   await expect(summary).toContainText('Vyhledávání')
   await expect(summary.locator('.selection-summary__name')).toContainText('Oneplay')
-  await expect(summary).not.toContainText('Celkem')
+  await expect(summary).not.toContainText('Čistý tok')
 })
 
 test('clearing the search text reverts the summary card to the full unfiltered total', async ({ page }) => {
@@ -195,7 +196,7 @@ test('clearing the search text reverts the summary card to the full unfiltered t
   await page.getByLabel('Hledat v transakcích').fill('')
   await expect.poll(() => overviewApi.requests().at(-1)?.searchParams.get('search')).toBeNull()
   const summary = page.locator('.selection-summary')
-  await expect(summary).toContainText('Celkem')
+  await expect(summary).toContainText('Čistý tok')
   await expect(summary).not.toContainText('Vyhledávání')
   await expect(summary).toContainText('21 400 Kč')
   // Same meta format as a category/label selection — a transaction count, not an income/expense
@@ -203,7 +204,7 @@ test('clearing the search text reverts the summary card to the full unfiltered t
   await expect(summary.locator('.selection-summary__meta')).toContainText('11 transakcí')
 })
 
-test('combining a category selection with search text sends the search to both the headline and the trend request, keeping them consistent', async ({ page }) => {
+test('combining a category selection with search uses one exact scoped summary request', async ({ page }) => {
   await mockAuthAndApi(page)
   const overviewApi = await mockOverviewApi(page)
   await mockFeedApi(page)
@@ -221,9 +222,12 @@ test('combining a category selection with search text sends the search to both t
   await page.getByLabel('Hledat v transakcích').fill('nájem')
 
   await expect.poll(() => overviewApi.requests().length).toBe(overviewCountBeforeSearch + 1)
-  await expect.poll(() => overviewApi.selectionRequests().length).toBe(selectionCountBeforeSearch + 1)
-  expect(overviewApi.requests().at(-1)?.searchParams.get('search')).toBe('nájem')
-  expect(overviewApi.selectionRequests().at(-1)?.searchParams.get('search')).toBe('nájem')
+  expect(overviewApi.selectionRequests().length).toBe(selectionCountBeforeSearch)
+  const request = overviewApi.requests().at(-1)
+  expect(request?.pathname).toBe('/api/overview/summary')
+  expect(request?.searchParams.get('search')).toBe('nájem')
+  expect(request?.searchParams.get('type')).toBe('category')
+  expect(request?.searchParams.get('id')).toBe(overviewFixture.categories[0].id)
 })
 
 test('a stale in-flight overview response for an old search never overwrites a newer search\'s result', async ({ page }) => {
@@ -242,10 +246,10 @@ test('a stale in-flight overview response for an old search never overwrites a n
       // Simulates a slow response for the first search landing after a second, faster one — the
       // component must not let it clobber the newer (cleared-search) result once it finally lands.
       await new Promise((resolve) => setTimeout(resolve, 600))
-      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...overviewFixture, flow: { incomeCzk: 1, expenseCzk: 0, cashflowCzk: 1 } }) })
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(summaryFromFixture({ ...overviewFixture, flow: { incomeCzk: 1, expenseCzk: 0, cashflowCzk: 1 } }, overviewSelectionTrendFixture, url)) })
       return
     }
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(overviewFixture) })
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(summaryFromFixture(overviewFixture, overviewSelectionTrendFixture, url)) })
   })
 
   await page.goto('/')
@@ -262,4 +266,23 @@ test('a stale in-flight overview response for an old search never overwrites a n
   await page.waitForTimeout(600)
   await expect(summary).toContainText('21 400 Kč')
   await expect(summary).not.toContainText('1 Kč')
+})
+
+
+test('shows the calendar comparator date range alongside the exact cashflow delta', async ({ page }) => {
+  await mockAuthAndApi(page)
+  await page.clock.setFixedTime(new Date('2026-12-27T12:00:00+01:00'))
+  await mockOverviewApi(page, {
+    ...overviewFixture,
+    range: { ...overviewFixture.range, dateFrom: '2026-12-01', dateTo: '2026-12-27' },
+    flow: { incomeCzk: 50_000, expenseCzk: 19_185, cashflowCzk: 30_815 },
+  }, { previous: { amountCzk: 20_953, dateFrom: '2026-11-01', dateTo: '2026-11-30' }, series: [] })
+  await mockFeedApi(page)
+  await mockPlannedApi(page, [])
+  await page.goto('/')
+  await signIn(page)
+  const card = page.locator('.selection-summary')
+  await expect(card).toContainText(/\+30[\s\u00a0]815 Kč/)
+  await expect(card.locator('.selection-summary__trend')).toContainText(/\+9[\s\u00a0]862 Kč/)
+  await expect(card).toContainText('oproti 1.–30. 11. 2026')
 })

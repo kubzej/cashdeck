@@ -1,3 +1,4 @@
+import { readCatalog } from '../../lib/catalog-cache'
 import { apiRequest } from '../../lib/api-client'
 import { categoryDirections, categoryIconKeys, colorKeys, type CategoryDirection, type CategoryIconKey, type ColorKey } from '../../../server/src/catalog'
 
@@ -20,7 +21,7 @@ export type CreateCategoryInput = Pick<Category, 'name' | 'direction' | 'iconKey
 export type UpdateCategoryInput = Pick<Category, 'name' | 'iconKey' | 'colorKey'>
 
 export async function listCategories() {
-  return apiRequest<{ items: Category[] }>('/categories')
+  return readCatalog('categories', 'all', () => apiRequest<{ items: Category[] }>('/categories'))
 }
 
 export async function createCategory(input: CreateCategoryInput) {

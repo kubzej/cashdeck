@@ -6,10 +6,10 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-  --color-positive: #10b981;
-  --color-negative: #ef4444;
-  --color-warning: #f59e0b;
-  --color-info: #0ea5e9;
+  --color-positive: #047857;
+  --color-negative: #b91c1c;
+  --color-warning: #92400e;
+  --color-info: #0369a1;
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
 }

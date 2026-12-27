@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../database.js'
+import { createdReceipt, deleteFinancialResource, requiredReceiptId, withIdempotentCreation } from '../idempotency.js'
 import { DomainError } from '../management/domain.js'
 import { assertDifferentWallets, type TransferInput, type TransferUpdateInput } from './domain.js'
 import { invalidateWealthCache } from '../wealth-cache.js'
@@ -20,7 +21,7 @@ export type Transfer = {
 }
 
 export type TransferRepository = {
-  createTransfer(userId: string, input: TransferInput): Promise<Transfer>
+  createTransfer(userId: string, input: TransferInput, key?: string): Promise<Transfer>
   updateTransfer(userId: string, transferId: string, input: TransferUpdateInput): Promise<Transfer | null>
   deleteTransfer(userId: string, transferId: string): Promise<boolean>
 }
@@ -41,8 +42,8 @@ type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>
 
 export function createTransferRepository(pool: Pool): TransferRepository {
   return {
-    async createTransfer(userId, input) {
-      const transfer = await withTransaction(pool, async (client) => {
+    async createTransfer(userId, input, key) {
+      const transfer = await withIdempotentCreation(pool, userId, 'transfer', key, input, async (client) => {
         const created = await client.query<{ id: string }>(
           `insert into transfers (user_id, source_wallet_id, destination_wallet_id, amount_czk, transfer_date, note)
            values ($1, $2, $3, $4, $5, $6)
@@ -53,7 +54,7 @@ export function createTransferRepository(pool: Pool): TransferRepository {
         if (!transferId) throw new Error('Vytvoření převodu nevrátilo ID.')
         await replaceTransferLabels(client, userId, transferId, input.labelIds)
         return requireTransfer(client, userId, transferId)
-      })
+      }, (result) => createdReceipt(result.id), (client, receipt) => requireTransfer(client, userId, requiredReceiptId(receipt)))
       invalidateWealthCache()
       return transfer
     },
@@ -99,9 +100,9 @@ export function createTransferRepository(pool: Pool): TransferRepository {
     },
 
     async deleteTransfer(userId, transferId) {
-      const result = await pool.query(`delete from transfers where user_id = $1 and id = $2 returning id`, [userId, transferId])
-      if (result.rows[0]) invalidateWealthCache()
-      return Boolean(result.rows[0])
+      const deleted = await deleteFinancialResource(pool, userId, 'transfer', transferId)
+      if (deleted) invalidateWealthCache()
+      return deleted
     },
   }
 }

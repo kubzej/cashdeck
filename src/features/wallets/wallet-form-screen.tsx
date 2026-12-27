@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCreationKey } from '../../lib/creation-key'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { CircleAlert, Eye, EyeOff } from 'lucide-react'
 import { parseSignedWholeCzk } from '../../lib/amount-input'
 import { Button } from '../../components/ui/button'
@@ -6,6 +7,7 @@ import { Card } from '../../components/ui/card'
 import { ColorPicker } from '../../components/color-picker'
 import { DeleteConfirmationDialog } from '../../components/delete-confirmation-dialog'
 import { ScreenHeader } from '../../components/screen-header'
+import { useDraftGuard } from '../../components/draft-guard'
 import { DatePicker } from '../../components/ui/calendar'
 import { FeedbackState, FeedbackStateContent, FeedbackStateDescription, FeedbackStateIcon, FeedbackStateTitle } from '../../components/ui/feedback-state'
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field'
@@ -30,6 +32,7 @@ type WalletFormValues = {
 
 export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wallet?: Wallet; onCancel: () => void; onSaved: () => void; onDeleted?: () => void }) {
   const openingBalanceLocked = Boolean(wallet?.openingBalanceLocked)
+  const creationKey = useCreationKey()
   const [values, setValues] = useState<WalletFormValues>({
     name: wallet?.name ?? '',
     colorKey: wallet?.colorKey ?? 'teal',
@@ -39,6 +42,7 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
     openingBalanceCzk: wallet ? String(wallet.openingBalanceCzk) : '',
     openingBalanceDate: wallet ? wallet.openingBalanceDate.slice(0, 10) : getPragueToday(),
   })
+  const [baseline] = useState(() => JSON.stringify(values))
   const [errors, setErrors] = useState<Partial<Record<keyof WalletFormValues, string>>>({})
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -47,6 +51,9 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
   const [visibilityError, setVisibilityError] = useState<string | null>(null)
   const [isTogglingVisibility, setIsTogglingVisibility] = useState(false)
   const [showIndependenceFields, setShowIndependenceFields] = useState(false)
+  const writeInFlight = useRef(false)
+  const busy = isSubmitting || isDeleting || isTogglingVisibility
+  const { requestLeave, dialog } = useDraftGuard(JSON.stringify(values) !== baseline, busy)
 
   useEffect(() => {
     void getIndependenceSettings().then((result) => setShowIndependenceFields(result.settings !== null)).catch(() => setShowIndependenceFields(false))
@@ -54,6 +61,7 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (writeInFlight.current) return
     const nextErrors: Partial<Record<keyof WalletFormValues, string>> = {}
     const openingBalanceCzk = parseSignedWholeCzk(values.openingBalanceCzk)
     if (!values.name.trim()) nextErrors.name = 'Zadej název peněženky.'
@@ -63,6 +71,7 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
     setSubmissionError(null)
     if (Object.keys(nextErrors).length > 0 || openingBalanceCzk === null) return
 
+    writeInFlight.current = true
     setIsSubmitting(true)
     try {
       const mutableInput = {
@@ -74,18 +83,22 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
       if (wallet) {
         await updateWallet(wallet.id, openingBalanceLocked ? mutableInput : { ...mutableInput, openingBalanceCzk, openingBalanceDate: values.openingBalanceDate })
       } else {
-        await createWallet({ ...mutableInput, openingBalanceCzk, openingBalanceDate: values.openingBalanceDate })
+        const input = { ...mutableInput, openingBalanceCzk, openingBalanceDate: values.openingBalanceDate }
+        await createWallet(input, creationKey.forPayload(input))
+        creationKey.clear()
       }
       onSaved()
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : 'Peněženku se nepodařilo uložit.')
     } finally {
+      writeInFlight.current = false
       setIsSubmitting(false)
     }
   }
 
   async function handleDelete() {
-    if (!wallet || !onDeleted) return
+    if (!wallet || !onDeleted || writeInFlight.current) return
+    writeInFlight.current = true
     setDeleteError(null)
     setIsDeleting(true)
     try {
@@ -94,12 +107,14 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : 'Peněženku se nepodařilo smazat.')
     } finally {
+      writeInFlight.current = false
       setIsDeleting(false)
     }
   }
 
   async function handleToggleVisibility() {
-    if (!wallet) return
+    if (!wallet || writeInFlight.current) return
+    writeInFlight.current = true
     setVisibilityError(null)
     setIsTogglingVisibility(true)
     try {
@@ -108,6 +123,7 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
     } catch (error) {
       setVisibilityError(error instanceof Error ? error.message : 'Viditelnost peněženky se nepodařilo změnit.')
     } finally {
+      writeInFlight.current = false
       setIsTogglingVisibility(false)
     }
   }
@@ -118,22 +134,22 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
         title={wallet ? 'Upravit peněženku' : 'Nová peněženka'}
         titleId="wallet-form-title"
         backLabel="Zpět na peněženky"
-        onBack={onCancel}
+        onBack={() => requestLeave(onCancel)} backDisabled={busy}
         action={wallet ? (
           wallet.isHidden ? (
-            <Button variant="ghost" size="icon" aria-label="Zobrazit peněženku" title="Zobrazit peněženku" loading={isTogglingVisibility} onClick={() => void handleToggleVisibility()}>
+            <Button variant="ghost" size="icon" aria-label="Zobrazit peněženku" title="Zobrazit peněženku" loading={isTogglingVisibility} disabled={busy} onClick={() => requestLeave(() => void handleToggleVisibility())}>
               <Eye aria-hidden="true" />
             </Button>
           ) : openingBalanceLocked ? (
-            <Button variant="ghost" size="icon" aria-label="Skrýt peněženku" title="Skrýt peněženku" loading={isTogglingVisibility} onClick={() => void handleToggleVisibility()}>
+            <Button variant="ghost" size="icon" aria-label="Skrýt peněženku" title="Skrýt peněženku" loading={isTogglingVisibility} disabled={busy} onClick={() => requestLeave(() => void handleToggleVisibility())}>
               <EyeOff aria-hidden="true" />
             </Button>
           ) : (
-            <DeleteConfirmationDialog title="Smazat peněženku?" description={`Peněženka „${wallet.name}“ bude trvale smazána.`} triggerLabel="Smazat peněženku" isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} />
+            <DeleteConfirmationDialog title="Smazat peněženku?" description={`Peněženka „${wallet.name}“ bude trvale smazána.`} triggerLabel="Smazat peněženku" disabled={busy} isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} />
           )
         ) : undefined}
       />
-      <form className="wallet-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+      <form className="wallet-form" onSubmit={(event) => void handleSubmit(event)} noValidate aria-busy={busy}><fieldset className="contents" disabled={busy}>
         {submissionError ? <FeedbackState status="error" layout="inline"><FeedbackStateIcon><CircleAlert aria-hidden="true" /></FeedbackStateIcon><FeedbackStateContent><FeedbackStateTitle>Peněženku se nepodařilo uložit</FeedbackStateTitle><FeedbackStateDescription>{submissionError}</FeedbackStateDescription></FeedbackStateContent></FeedbackState> : null}
         <Field invalid={Boolean(errors.name)}>
           <FieldLabel>Název</FieldLabel>
@@ -184,7 +200,8 @@ export function WalletFormScreen({ wallet, onCancel, onSaved, onDeleted }: { wal
         <Button type="submit" size="lg" className="wallet-form-submit" loading={isSubmitting}>{wallet ? 'Uložit změny' : 'Uložit peněženku'}</Button>
         {wallet && deleteError ? <FeedbackState status="error" layout="inline"><FeedbackStateIcon><CircleAlert aria-hidden="true" /></FeedbackStateIcon><FeedbackStateContent><FeedbackStateTitle>Peněženku se nepodařilo smazat</FeedbackStateTitle><FeedbackStateDescription>{deleteError}</FeedbackStateDescription></FeedbackStateContent></FeedbackState> : null}
         {wallet && visibilityError ? <FeedbackState status="error" layout="inline"><FeedbackStateIcon><CircleAlert aria-hidden="true" /></FeedbackStateIcon><FeedbackStateContent><FeedbackStateTitle>Viditelnost se nepodařilo změnit</FeedbackStateTitle><FeedbackStateDescription>{visibilityError}</FeedbackStateDescription></FeedbackStateContent></FeedbackState> : null}
-      </form>
+      </fieldset></form>
+      {dialog}
     </section>
   )
 }

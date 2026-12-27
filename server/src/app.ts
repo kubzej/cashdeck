@@ -13,6 +13,7 @@ import { createManagementRepository, type ManagementRepository } from './managem
 import { createManagementRoutes } from './routes/management.js'
 import { createRecurringJobRoutes } from './routes/recurring-job.js'
 import { createRecurringRuleRoutes } from './routes/recurring.js'
+import { createWalletCatalogRoutes } from './wallet-catalog/routes.js'
 import { createFeedRoutes } from './routes/feed.js'
 import { createSessionRoutes } from './routes/session.js'
 import { createTransactionRoutes } from './routes/transactions.js'
@@ -63,7 +64,7 @@ export async function createApp({ config, database, managementRepository, feedRe
   await app.register(cors, {
     origin: config.frontendOrigin,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
-    allowedHeaders: ['authorization', 'content-type'],
+    allowedHeaders: ['authorization', 'content-type', 'idempotency-key'],
   })
 
   app.setErrorHandler((error, request, reply) => {
@@ -99,6 +100,7 @@ export async function createApp({ config, database, managementRepository, feedRe
   await app.register(createUnlockRoutes(config.appAccessPassphrase, config.appUserId, config.sessionSigningSecret))
   await app.register(createSessionRoutes(authGuard, config.sessionSigningSecret))
   await app.register(createManagementRoutes(repository, authGuard))
+  await app.register(createWalletCatalogRoutes(database, authGuard))
   await app.register(createFeedRoutes(feed, authGuard))
   await app.register(createTransactionRoutes(transactions, authGuard))
   await app.register(createTransferRoutes(transfers, authGuard))

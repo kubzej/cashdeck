@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCreationKey } from '../../lib/creation-key'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowRightLeft, ReceiptText } from 'lucide-react'
 import { MAX_NAME_LENGTH, MAX_NOTE_LENGTH } from '../../../server/src/catalog'
 import { AmountField } from '../../components/amount-field'
@@ -6,6 +7,7 @@ import { DeleteConfirmationDialog } from '../../components/delete-confirmation-d
 import { FormSubmissionError } from '../../components/form-submission-error'
 import { LoadError } from '../../components/load-error'
 import { ScreenHeader } from '../../components/screen-header'
+import { useDraftGuard } from '../../components/draft-guard'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
 import { DatePicker } from '../../components/ui/calendar'
@@ -20,7 +22,7 @@ import { listCategories, type Category, type CategoryDirection } from '../catego
 import { InlineLabelPicker } from '../labels/inline-label-picker'
 import { mergeLabels } from '../labels/label-chips'
 import { listLabels, type Label } from '../labels/api'
-import { listWallets, type Wallet } from '../wallets/api'
+import { listWalletCatalog, type WalletCatalogItem } from '../wallets/api'
 import { WalletPickerDialog } from '../wallets/wallet-picker-dialog'
 import { createRecurringRule, deleteRecurringRule, recurringFrequencies, updateRecurringRule, type RecurringFrequency, type RecurringRule, type RecurringRuleKind } from './api'
 import { type RecurringRuleFormErrors, type RecurringRuleFormValues, frequencyLabels, initialRecurringRuleFormValues, toRecurringRuleInput, validateRecurringRuleForm } from './form-model'
@@ -30,16 +32,30 @@ import './recurring.css'
 export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: { rule?: RecurringRule; onCancel: () => void; onSaved: () => void; onDeleted?: () => void }) {
   const today = getPragueToday()
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const creationKey = useCreationKey()
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [wallets, setWallets] = useState<Wallet[]>([])
+  const [wallets, setWallets] = useState<WalletCatalogItem[]>([])
   const [categories, setCategories] = useState<Category[]>([])
-  const [labels, setLabels] = useState<Label[]>([])
+  const [labels, setLabels] = useState<Label[]>(() => rule?.labels ?? [])
+  const [labelsStatus, setLabelsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [labelsAttempt, setLabelsAttempt] = useState(0)
+  const [initialBaseline] = useState(() => initialRecurringRuleFormValues(rule, today))
   const [values, setValues] = useState<RecurringRuleFormValues>(() => initialRecurringRuleFormValues(rule, today))
   const [errors, setErrors] = useState<RecurringRuleFormErrors>({})
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const writeInFlight = useRef(false)
+  const busy = isSubmitting || isDeleting
+  const baselineSource = initialBaseline.sourceWalletId || wallets[0]?.id || ''
+  const baseline = {
+    ...initialBaseline,
+    walletId: initialBaseline.walletId || wallets[0]?.id || '',
+    sourceWalletId: baselineSource,
+    destinationWalletId: initialBaseline.destinationWalletId || wallets.find((wallet) => wallet.id !== baselineSource)?.id || '',
+  }
+  const { requestLeave, dialog } = useDraftGuard(JSON.stringify(values) !== JSON.stringify(baseline), busy)
 
   const selectableCategories = useMemo(() => categories.filter((category) => category.direction === values.direction), [categories, values.direction])
   const selectedCategory = categories.find((category) => category.id === values.categoryId) ?? null
@@ -52,11 +68,10 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
     async function loadFormData() {
       setStatus('loading')
       try {
-        const [walletResult, categoryResult, labelResult] = await Promise.all([listWallets(), listCategories(), listLabels({ limit: 8, sort: 'recent' })])
+        const [walletResult, categoryResult] = await Promise.all([listWalletCatalog(), listCategories()])
         if (cancelled) return
         setWallets(walletResult.items)
         setCategories(categoryResult.items)
-        setLabels(mergeLabels(rule?.labels ?? [], labelResult.items))
         setValues((current) => {
           const sourceWalletId = current.sourceWalletId || walletResult.items[0]?.id || ''
           return {
@@ -74,6 +89,17 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
     void loadFormData()
     return () => { cancelled = true }
   }, [loadAttempt, rule])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setLabelsStatus('loading')
+    void listLabels({ limit: 8, sort: 'recent', signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return
+      setLabels((current) => mergeLabels(current, result.items))
+      setLabelsStatus('ready')
+    }).catch(() => { if (!controller.signal.aborted) setLabelsStatus('error') })
+    return () => controller.abort()
+  }, [labelsAttempt])
 
   function setKind(kind: RecurringRuleKind) {
     setValues((current) => ({ ...current, kind, categoryId: kind === 'transfer' ? '' : current.categoryId }))
@@ -108,26 +134,33 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (writeInFlight.current || status !== 'ready') return
     const input = toRecurringRuleInput(values)
     const nextErrors = validateRecurringRuleForm(values, input, today, rule)
     setErrors(nextErrors)
     setSubmissionError(null)
     if (!input || Object.keys(nextErrors).length > 0) return
 
+    writeInFlight.current = true
     setIsSubmitting(true)
     try {
       if (rule) await updateRecurringRule(rule.id, input)
-      else await createRecurringRule(input)
+      else {
+        await createRecurringRule(input, creationKey.forPayload(input))
+        creationKey.clear()
+      }
       onSaved()
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : 'Opakování se nepodařilo uložit.')
     } finally {
+      writeInFlight.current = false
       setIsSubmitting(false)
     }
   }
 
   async function handleDelete() {
-    if (!rule || !onDeleted) return
+    if (!rule || !onDeleted || writeInFlight.current) return
+    writeInFlight.current = true
     setDeleteError(null)
     setIsDeleting(true)
     try {
@@ -136,6 +169,7 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : 'Opakování se nepodařilo smazat.')
     } finally {
+      writeInFlight.current = false
       setIsDeleting(false)
     }
   }
@@ -145,11 +179,11 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
       title={rule ? 'Upravit opakování' : 'Nové opakování'}
       titleId="recurring-form-title"
       backLabel="Zpět na opakování"
-      onBack={onCancel}
-      action={rule ? <DeleteConfirmationDialog title="Smazat opakování?" description="Pravidlo bude smazáno, dříve vytvořené transakce a převody zůstanou." triggerLabel="Smazat opakování" isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
+      onBack={() => requestLeave(onCancel)} backDisabled={busy}
+      action={rule ? <DeleteConfirmationDialog title="Smazat opakování?" description="Pravidlo bude smazáno, dříve vytvořené transakce a převody zůstanou." triggerLabel="Smazat opakování" disabled={busy} isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
     />
     {status === 'error' ? <LoadError title="Formulář se nepodařilo načíst" onRetry={() => setLoadAttempt((attempt) => attempt + 1)} /> : null}
-    {status !== 'error' ? <form className="transaction-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
+    {status !== 'error' ? <form className="transaction-form" noValidate onSubmit={(event) => void handleSubmit(event)} aria-busy={busy}><fieldset className="contents" disabled={busy}>
       {submissionError ? <FormSubmissionError subject="Opakování" action="save" message={submissionError} /> : null}
       <Field invalid={Boolean(errors.name)}>
         <FieldLabel>Název</FieldLabel>
@@ -175,7 +209,8 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
         <Field invalid={Boolean(errors.sourceWalletId)} className="transaction-primary-picker"><FieldLabel>Z peněženky</FieldLabel>{status === 'loading' ? <Skeleton className="h-36 w-full" /> : <WalletPickerDialog wallets={wallets} selectedWallet={sourceWallet} placeholder="Vyber zdroj" onSelect={(sourceWalletId) => { setValues((current) => ({ ...current, sourceWalletId })); setErrors((current) => ({ ...current, sourceWalletId: undefined, destinationWalletId: values.destinationWalletId ? undefined : current.destinationWalletId })) }} buttonClassName="transaction-primary-picker-button" />}<FieldError match={Boolean(errors.sourceWalletId)}>{errors.sourceWalletId}</FieldError></Field>
         <Field invalid={Boolean(errors.destinationWalletId)} className="transaction-primary-picker"><FieldLabel>Do peněženky</FieldLabel>{status === 'loading' ? <Skeleton className="h-36 w-full" /> : <WalletPickerDialog wallets={wallets} selectedWallet={destinationWallet} placeholder="Vyber cíl" onSelect={(destinationWalletId) => { setValues((current) => ({ ...current, destinationWalletId })); setErrors((current) => ({ ...current, destinationWalletId: undefined })) }} buttonClassName="transaction-primary-picker-button" />}<FieldError match={Boolean(errors.destinationWalletId)}>{errors.destinationWalletId}</FieldError></Field>
       </div>}
-      {status === 'loading' ? <Skeleton className="h-9 w-32" /> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
+      {labelsStatus === 'error' ? <LoadError title="Nedávné štítky se nepodařilo načíst" description="Štítky můžeš vyhledat nebo je přidat později." layout="inline" onRetry={() => setLabelsAttempt((attempt) => attempt + 1)} /> : null}
+      {labelsStatus === 'loading' ? <Skeleton className="h-9 w-32" /> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
       <section className="transaction-details" aria-label="Plán opakování">
         <Field invalid={Boolean(errors.nextOccurrenceDate)}><FieldLabel>Další výskyt</FieldLabel><DatePicker className="transaction-date-picker" value={parseIsoDate(values.nextOccurrenceDate)} minDate={parseIsoDate(today)} onValueChange={(date) => setNextOccurrenceDate(formatIsoDate(date))} locale="cs-CZ" startOfWeek={1} /><FieldError match={Boolean(errors.nextOccurrenceDate)}>{errors.nextOccurrenceDate}</FieldError></Field>
         <Field invalid={Boolean(errors.customIntervalDays)}><FieldLabel>Opakování</FieldLabel><Select items={frequencyLabels} value={values.frequency} onValueChange={(value) => { setValues((current) => ({ ...current, frequency: value as RecurringFrequency })); setErrors((current) => ({ ...current, customIntervalDays: undefined })) }}><SelectTrigger aria-label="Frekvence opakování"><SelectValue /></SelectTrigger><SelectContent>{recurringFrequencies.map((frequency) => <SelectItem key={frequency} value={frequency}>{frequencyLabels[frequency]}</SelectItem>)}</SelectContent></Select>{values.frequency === 'custom_days' ? <Input className="recurring-custom-interval" type="text" inputMode="numeric" pattern="[0-9]*" value={values.customIntervalDays} placeholder="Počet dní" aria-label="Počet dní vlastního intervalu" onChange={(event) => { const customIntervalDays = event.currentTarget.value.replaceAll(/[^0-9]/g, ''); setValues((current) => ({ ...current, customIntervalDays })); setErrors((current) => ({ ...current, customIntervalDays: undefined })) }} /> : null}<FieldError match={Boolean(errors.customIntervalDays)}>{errors.customIntervalDays}</FieldError></Field>
@@ -184,7 +219,8 @@ export function RecurringRuleFormScreen({ rule, onCancel, onSaved, onDeleted }: 
       </section>
       <Button type="submit" size="lg" className="transaction-form-submit" loading={isSubmitting} disabled={status === 'loading'}>{rule ? 'Uložit změny' : 'Uložit opakování'}</Button>
       {deleteError ? <FormSubmissionError subject="Opakování" action="delete" message={deleteError} /> : null}
-    </form> : null}
+    </fieldset></form> : null}
+    {dialog}
   </section>
 }
 

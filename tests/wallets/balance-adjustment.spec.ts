@@ -21,6 +21,7 @@ test('reconciles a wallet from its actual balance without adding a manual transa
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Běžný účet' }).click()
   await page.getByRole('button', { name: 'Vyrovnat zůstatek peněženky Běžný účet' }).click()
 
   await expect(page.getByRole('heading', { name: 'Vyrovnat zůstatek' })).toBeVisible()
@@ -46,6 +47,7 @@ test('reconciles a wallet downward when the actual balance is lower than recorde
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Běžný účet' }).click()
   await page.getByRole('button', { name: 'Vyrovnat zůstatek peněženky Běžný účet' }).click()
 
   const actualBalance = page.getByLabel('Skutečný zůstatek', { exact: true })
@@ -68,6 +70,7 @@ test('does not create a reconciliation when the wallet balance already matches',
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Běžný účet' }).click()
   await page.getByRole('button', { name: 'Vyrovnat zůstatek peněženky Běžný účet' }).click()
   await expect(page.getByText('Zůstatek už souhlasí.', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Vyrovnat zůstatek', exact: true })).toBeDisabled()
@@ -81,6 +84,7 @@ test('keeps the dialog open and explains a failed reconciliation', async ({ page
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Běžný účet' }).click()
   await page.getByRole('button', { name: 'Vyrovnat zůstatek peněženky Běžný účet' }).click()
   await page.getByLabel('Skutečný zůstatek', { exact: true }).fill('120000')
   walletApi.failNext('POST', { message: 'Služba je dočasně nedostupná.' })

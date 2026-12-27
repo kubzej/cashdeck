@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { Check, WalletCards } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../../components/ui/dialog'
-import type { Wallet } from './api'
+import type { WalletCatalogItem } from './api'
 import { WalletTypeIcon } from './wallet-type-icon'
 
 type WalletPickerDialogProps = {
-  wallets: Wallet[]
-  selectedWallet: Wallet | null
+  wallets: WalletCatalogItem[]
+  selectedWallet: WalletCatalogItem | null
   placeholder: string
   onSelect: (walletId: string) => void
   buttonClassName?: string

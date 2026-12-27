@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { DomainError } from '../management/domain.js'
-import { assertOverviewBucketLimit, parseOverviewQuery, parseOverviewSelectionQuery, resolveOverviewGranularity } from './domain.js'
+import { assertOverviewBucketLimit, parseOverviewQuery, parseOverviewSelectionQuery, resolveOverviewGranularity, resolvePreviousOverviewRange } from './domain.js'
 
 const walletId = 'c00f7a6a-d0c1-4f08-9bd4-643415bef123'
 
@@ -66,4 +66,19 @@ test('rejects ranges that would generate more than 1000 chart buckets', () => {
   expect(() => assertOverviewBucketLimit('1926-01-01', '2026-12-31', 'quarter')).not.toThrow()
   expect(() => assertOverviewBucketLimit('0001-01-01', '9999-12-31', 'quarter')).toThrow('Zvolené období je pro přehled příliš dlouhé.')
   expect(() => parseOverviewSelectionQuery({ type: 'total', dateFrom: '2000-01-01', dateTo: '2026-08-31', granularity: 'day' })).toThrow('Zvolené období je pro přehled příliš dlouhé.')
+})
+
+
+test('calendar comparison ranges use the complete previous period even when current dates stop at today', () => {
+  expect(resolvePreviousOverviewRange('month', '2026-12-01', '2026-12-27')).toEqual({ dateFrom: '2026-11-01', dateTo: '2026-11-30' })
+  expect(resolvePreviousOverviewRange('month', '2024-03-01', '2024-03-10')).toEqual({ dateFrom: '2024-02-01', dateTo: '2024-02-29' })
+  expect(resolvePreviousOverviewRange('month', '2026-01-01', '2026-01-01')).toEqual({ dateFrom: '2025-12-01', dateTo: '2025-12-31' })
+  expect(resolvePreviousOverviewRange('week', '2026-12-21', '2026-12-23')).toEqual({ dateFrom: '2026-12-14', dateTo: '2026-12-20' })
+  expect(resolvePreviousOverviewRange('year', '2026-01-01', '2026-12-27')).toEqual({ dateFrom: '2025-01-01', dateTo: '2025-12-31' })
+})
+
+test('custom and non-calendar ranges compare the immediately preceding equal-length interval', () => {
+  expect(resolvePreviousOverviewRange('custom', '2026-12-01', '2026-12-27')).toEqual({ dateFrom: '2026-11-04', dateTo: '2026-11-30' })
+  expect(resolvePreviousOverviewRange('custom', '2026-01-01', '2026-01-01')).toEqual({ dateFrom: '2025-12-31', dateTo: '2025-12-31' })
+  expect(resolvePreviousOverviewRange('month', '2026-08-05', '2026-08-10')).toEqual({ dateFrom: '2026-07-30', dateTo: '2026-08-04' })
 })

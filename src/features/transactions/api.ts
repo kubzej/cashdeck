@@ -30,9 +30,10 @@ export type CreateTransactionInput = {
   labelIds: string[]
 }
 
-export async function createTransaction(input: CreateTransactionInput) {
+export async function createTransaction(input: CreateTransactionInput, key?: string) {
   return apiRequest<Transaction>('/transactions', {
     method: 'POST',
+    ...(key ? { headers: { 'Idempotency-Key': key } } : {}),
     body: JSON.stringify(input),
   })
 }

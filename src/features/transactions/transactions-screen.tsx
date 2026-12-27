@@ -17,34 +17,35 @@ import { PlannedSummaryCard } from '../planned/planned-summary-card'
 import { SelectionSummaryCard } from './selection-summary-card'
 import type { Transaction } from './api'
 import type { Transfer } from '../transfers/api'
-import { listWallets, type Wallet } from '../wallets/api'
+import { useWalletFilterOptions } from '../feed/use-wallet-filter-options'
 import type { OverviewSelection } from '../overview/overview-screen'
 import './transactions.css'
 
-export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOpenPlanned, initialWalletId, initialFilters, fixedSelection, onResetFilters, onFiltersChange }: { onSelectTransaction: (transaction: Transaction) => void; onSelectTransfer: (transfer: Transfer) => void; onOpenPlanned: (filters: FeedFilterValue) => void; initialWalletId?: string; initialFilters?: FeedFilterValue; fixedSelection?: OverviewSelection; onResetFilters?: () => void; onFiltersChange?: (filters: FeedFilterValue) => void }) {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOpenPlanned, initialWalletId, initialFilters, fixedSelection, onResetFilters, onFiltersChange, revision = 0 }: { onSelectTransaction: (transaction: Transaction) => void; onSelectTransfer: (transfer: Transfer) => void; onOpenPlanned: (filters: FeedFilterValue) => void; initialWalletId?: string; initialFilters?: FeedFilterValue; fixedSelection?: OverviewSelection; onResetFilters?: () => void; onFiltersChange?: (filters: FeedFilterValue) => void; revision?: number }) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'refreshing' | 'error'>('loading')
   const [activities, setActivities] = useState<FeedItem[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [loadMoreFailed, setLoadMoreFailed] = useState(false)
-  const [wallets, setWallets] = useState<Wallet[]>([])
+  const { wallets, walletStatus, retryWallets } = useWalletFilterOptions()
   const [earliestActivityDate, setEarliestActivityDate] = useState<string | null>(null)
   const [filters, setFilters] = useState<FeedFilterValue>(() => initialFilters ?? { ...createDefaultFeedFilters(), walletIds: initialWalletId ? [initialWalletId] : [] })
   const [debouncedSearch, setDebouncedSearch] = useState(filters.search)
 
-  // Lets the shell keep the filters while a transaction is open and this screen is unmounted.
+  // Lets the shell pass the exact currently selected wallet to the new-record form.
   useEffect(() => { onFiltersChange?.(filters) }, [filters, onFiltersChange])
   const [reloadToken, setReloadToken] = useState(0)
   const moreRequest = useRef<AbortController | null>(null)
+  const loadedPageCount = useRef(0)
+  const loadedFilterKey = useRef<string | null>(null)
+  const loadedRevision = useRef(-1)
+
+  useEffect(() => () => moreRequest.current?.abort(), [])
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedSearch(filters.search.trim()), SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timeout)
   }, [filters.search])
-
-  useEffect(() => {
-    void listWallets().then((result) => setWallets(result.items)).catch(() => setWallets([]))
-  }, [])
 
   const walletFilterKey = filters.walletIds.join(',')
   useEffect(() => {
@@ -57,7 +58,7 @@ export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOp
     })
     return () => controller.abort()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the deps list the stable walletKey and date fields, not the walletIds array / range object that get a new identity on every render
-  }, [walletFilterKey, fixedSelection?.id, fixedSelection?.type])
+  }, [walletFilterKey, fixedSelection?.id, fixedSelection?.type, revision])
 
   const range = resolveFeedDateRange(filters)
   const filterKey = JSON.stringify({ walletIds: filters.walletIds, ...range, search: debouncedSearch, fixedSelection, reloadToken })
@@ -67,22 +68,45 @@ export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOp
     moreRequest.current?.abort()
     setIsLoadingMore(false)
     setLoadMoreFailed(false)
-    setStatus('loading')
-    void listFeed({ walletIds: filters.walletIds, ...range, search: debouncedSearch || undefined, categoryId: fixedSelection?.type === 'category' ? fixedSelection.id : undefined, labelId: fixedSelection?.type === 'label' ? fixedSelection.id : undefined, signal: controller.signal }).then((page) => {
-      if (controller.signal.aborted) return
-      setActivities(page.items)
-      setNextCursor(page.nextCursor)
-      setStatus('ready')
-    }).catch((error: unknown) => {
-      if (controller.signal.aborted || isAbortError(error)) return
-      setStatus('error')
-    })
+    // On a confirmed write, refresh exactly the pages the user previously chose to load.
+    // A discarded draft needs no requests at all; filter changes still start at page one.
+    const revalidating = loadedFilterKey.current === filterKey && loadedRevision.current !== revision
+    const count = revalidating ? Math.max(1, loadedPageCount.current) : 1
+    setStatus(revalidating ? 'refreshing' : 'loading')
+    const options = { walletIds: filters.walletIds, ...range, search: debouncedSearch || undefined, categoryId: fixedSelection?.type === 'category' ? fixedSelection.id : undefined, labelId: fixedSelection?.type === 'label' ? fixedSelection.id : undefined, signal: controller.signal }
+    async function load() {
+      const refreshed: FeedItem[] = []
+      let cursor: string | null = null
+      let pages = 0
+      try {
+        do {
+          const page = await listFeed({ ...options, cursor: cursor ?? undefined })
+          if (controller.signal.aborted) return
+          refreshed.push(...page.items)
+          cursor = page.nextCursor
+          pages += 1
+        } while (cursor && pages < count)
+        loadedFilterKey.current = filterKey
+        loadedRevision.current = revision
+        loadedPageCount.current = pages
+        setActivities(refreshed)
+        setNextCursor(cursor)
+        setStatus('ready')
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) return
+        setActivities([])
+        setNextCursor(null)
+        loadedPageCount.current = 0
+        setStatus('error')
+      }
+    }
+    void load()
     return () => controller.abort()
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the deps list the stable walletKey and date fields, not the walletIds array / range object that get a new identity on every render
-  }, [filterKey])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey encodes the request inputs; revision changes only after a confirmed write.
+  }, [filterKey, revision])
 
   async function loadMore() {
-    if (!nextCursor || isLoadingMore) return
+    if (!nextCursor || isLoadingMore || status !== 'ready') return
     const controller = new AbortController()
     moreRequest.current = controller
     setIsLoadingMore(true)
@@ -90,6 +114,7 @@ export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOp
     try {
       const page = await listFeed({ walletIds: filters.walletIds, ...range, search: debouncedSearch || undefined, categoryId: fixedSelection?.type === 'category' ? fixedSelection.id : undefined, labelId: fixedSelection?.type === 'label' ? fixedSelection.id : undefined, cursor: nextCursor, signal: controller.signal })
       if (controller.signal.aborted) return
+      loadedPageCount.current += 1
       setActivities((current) => [...current, ...page.items])
       setNextCursor(page.nextCursor)
     } catch (error) {
@@ -116,22 +141,23 @@ export function TransactionsScreen({ onSelectTransaction, onSelectTransfer, onOp
   const showPlannedSummary = !fixedSelection && !debouncedSearch
 
   const content = <>
-    {showPlannedSummary ? <PlannedSummaryCard filters={filters} selection={fixedSelection} onOpen={() => onOpenPlanned(filters)} /> : null}
+    {showPlannedSummary ? <PlannedSummaryCard key={revision} filters={filters} selection={fixedSelection} onOpen={() => onOpenPlanned(filters)} /> : null}
     {status === 'loading' ? <List gap="sm" className="transactions-loading" aria-label="Načítání transakcí"><TransactionRowSkeleton /><TransactionRowSkeleton /><TransactionRowSkeleton /></List> : null}
     {status === 'error' ? <LoadError title="Transakce se nepodařilo načíst" className="transactions-feedback" onRetry={() => setReloadToken((current) => current + 1)} /> : null}
     {status === 'ready' && activities.length === 0 ? <EmptyState variant="quiet" size="lg" className="screen-placeholder"><EmptyStateIcon><ReceiptText aria-hidden="true" /></EmptyStateIcon><EmptyStateTitle>{emptyList.title}</EmptyStateTitle><EmptyStateDescription>{emptyList.description}</EmptyStateDescription>{isNarrowed ? <EmptyStateActions><Button variant="outline" onClick={resetAllFilters}>Zrušit filtry</Button></EmptyStateActions> : null}</EmptyState> : null}
-    {status === 'ready' ? <>{groupActivities(activities).map(([date, items]) => <div className="transaction-day" key={date}><h2>{formatLongDate(date)}</h2><List gap="sm">{items.map((activity) => {
+    {status === 'refreshing' ? <p className="transactions-refresh-note" role="status">Aktualizuji seznam transakcí…</p> : null}
+    {status === 'ready' || status === 'refreshing' ? <div className="transaction-pages" data-refreshing={status === 'refreshing' || undefined} inert={status === 'refreshing'} aria-busy={status === 'refreshing'}>{groupActivities(activities).map(([date, items]) => <div className="transaction-day" key={date}><h2>{formatLongDate(date)}</h2><List gap="sm">{items.map((activity) => {
       if (activity.kind === 'transaction') return <TransactionRow key={activity.id} transaction={activity} onSelect={onSelectTransaction} />
       if (activity.kind === 'transfer') return <TransferRow key={activity.id} transfer={activity} onSelect={onSelectTransfer} />
       return <BalanceAdjustmentRow key={activity.id} adjustment={activity} />
     })}</List></div>)}
     {loadMoreFailed ? <LoadError title="Další položky se nepodařilo načíst" layout="inline" description="Zkus to znovu." /> : null}
-    {nextCursor ? <Button variant="outline" className="transactions-load-more" loading={isLoadingMore} onClick={() => void loadMore()}>Načíst další</Button> : null}</> : null}
+    {nextCursor ? <Button variant="outline" className="transactions-load-more" loading={isLoadingMore} onClick={() => void loadMore()}>Načíst další</Button> : null}</div> : null}
   </>
 
   return <section className="transactions-screen" aria-label="Seznam transakcí">
-    <FeedFilters wallets={wallets} value={filters} onChange={setFilters} showReset={hasFiltersToClear} onReset={resetAllFilters} />
-    <SelectionSummaryCard filters={filters} selection={fixedSelection} search={debouncedSearch} />
+    <FeedFilters wallets={wallets} walletStatus={walletStatus} onRetryWallets={retryWallets} value={filters} onChange={setFilters} showReset={hasFiltersToClear} onReset={resetAllFilters} />
+    <SelectionSummaryCard key={revision} filters={filters} selection={fixedSelection} search={debouncedSearch} />
     {isNavigablePeriod(filters.period) ? <FeedPeriodPager period={filters.period} periodAnchor={filters.periodAnchor} earliestActivityDate={earliestActivityDate} onNavigate={(periodAnchor) => setFilters((current) => ({ ...current, periodAnchor }))}>{content}</FeedPeriodPager> : content}
   </section>
 }
@@ -160,7 +186,7 @@ function TransactionRowSkeleton() {
 
 function TransactionRow({ transaction, onSelect }: { transaction: FeedTransaction; onSelect: (transaction: Transaction) => void }) {
   const amount = formatCzk(transaction.amountCzk)
-  return <ListItem variant="quiet" size="default" interactive className="transaction-row surface-row" onClick={() => onSelect(transaction)}><ListItemLeading className={`transaction-row__category color-key--${transaction.categoryColorKey}`}><CategoryIcon iconKey={transaction.categoryIconKey} colorKey={transaction.categoryColorKey} /></ListItemLeading><ListItemContent><ListItemTitle><span>{transaction.categoryName}</span><span className="transaction-row__wallet">v {transaction.walletName}</span></ListItemTitle>{transaction.recurringRuleName ? <ListItemDescription className="transaction-row__recurring-name">{transaction.recurringRuleName}</ListItemDescription> : null}{transaction.labels.length > 0 ? <div className="transaction-row__labels">{transaction.labels.map((label) => <span key={label.id} className="transaction-row__label">{label.name}</span>)}</div> : null}{transaction.note ? <p className="transaction-row__note">{transaction.note}</p> : null}</ListItemContent><ListItemActions><strong className={transaction.direction === 'income' ? 'transaction-row__amount transaction-row__amount--income' : 'transaction-row__amount transaction-row__amount--expense'}>{transaction.direction === 'income' ? '+' : '-'}{amount}</strong></ListItemActions></ListItem>
+  return <div role="listitem"><ListItem render={<button type="button" onClick={() => onSelect(transaction)} />} variant="quiet" size="default" interactive className="transaction-row surface-row"><ListItemLeading className={`transaction-row__category color-key--${transaction.categoryColorKey}`}><CategoryIcon iconKey={transaction.categoryIconKey} colorKey={transaction.categoryColorKey} /></ListItemLeading><ListItemContent><ListItemTitle><span>{transaction.categoryName}</span><span className="transaction-row__wallet">v {transaction.walletName}</span></ListItemTitle>{transaction.recurringRuleName ? <ListItemDescription className="transaction-row__recurring-name">{transaction.recurringRuleName}</ListItemDescription> : null}{transaction.labels.length > 0 ? <div className="transaction-row__labels">{transaction.labels.slice(0, 2).map((label) => <span key={label.id} className="transaction-row__label">{label.name}</span>)}{transaction.labels.length > 2 ? <span className="transaction-row__label" aria-label={`${transaction.labels.length - 2} dalších štítků`}>+{transaction.labels.length - 2}</span> : null}</div> : null}{transaction.note ? <p className="transaction-row__note">{transaction.note}</p> : null}</ListItemContent><ListItemActions><strong className={transaction.direction === 'income' ? 'transaction-row__amount transaction-row__amount--income' : 'transaction-row__amount transaction-row__amount--expense'}>{transaction.direction === 'income' ? '+' : '-'}{amount}</strong></ListItemActions></ListItem></div>
 }
 
 function TransferRow({ transfer, onSelect }: { transfer: FeedTransfer; onSelect: (transfer: Transfer) => void }) {
@@ -168,7 +194,7 @@ function TransferRow({ transfer, onSelect }: { transfer: FeedTransfer; onSelect:
   const impact = transfer.impactCzk
   const amountClass = impact > 0 ? 'transfer-row__amount transaction-row__amount--income' : impact < 0 ? 'transfer-row__amount transaction-row__amount--expense' : 'transfer-row__amount'
   const amountPrefix = impact > 0 ? '+' : impact < 0 ? '-' : ''
-  return <ListItem variant="quiet" size="default" interactive className="transaction-row transfer-row surface-row" onClick={() => onSelect(transfer)}><ListItemLeading className="transfer-row__icon"><ArrowRightLeft aria-hidden="true" /></ListItemLeading><ListItemContent><ListItemTitle><span>Převod</span><span className="transaction-row__wallet">z {transfer.sourceWalletName} do {transfer.destinationWalletName}</span></ListItemTitle>{transfer.recurringRuleName ? <ListItemDescription className="transaction-row__recurring-name">{transfer.recurringRuleName}</ListItemDescription> : null}{transfer.labels.length > 0 ? <div className="transaction-row__labels">{transfer.labels.map((label) => <span key={label.id} className="transaction-row__label">{label.name}</span>)}</div> : null}{transfer.note ? <p className="transaction-row__note">{transfer.note}</p> : null}</ListItemContent><ListItemActions><strong className={amountClass}>{amountPrefix}{amount}</strong></ListItemActions></ListItem>
+  return <div role="listitem"><ListItem render={<button type="button" onClick={() => onSelect(transfer)} />} variant="quiet" size="default" interactive className="transaction-row transfer-row surface-row"><ListItemLeading className="transfer-row__icon"><ArrowRightLeft aria-hidden="true" /></ListItemLeading><ListItemContent><ListItemTitle><span>Převod</span><span className="transaction-row__wallet">z {transfer.sourceWalletName} do {transfer.destinationWalletName}</span></ListItemTitle>{transfer.recurringRuleName ? <ListItemDescription className="transaction-row__recurring-name">{transfer.recurringRuleName}</ListItemDescription> : null}{transfer.labels.length > 0 ? <div className="transaction-row__labels">{transfer.labels.slice(0, 2).map((label) => <span key={label.id} className="transaction-row__label">{label.name}</span>)}{transfer.labels.length > 2 ? <span className="transaction-row__label" aria-label={`${transfer.labels.length - 2} dalších štítků`}>+{transfer.labels.length - 2}</span> : null}</div> : null}{transfer.note ? <p className="transaction-row__note">{transfer.note}</p> : null}</ListItemContent><ListItemActions><strong className={amountClass}>{amountPrefix}{amount}</strong></ListItemActions></ListItem></div>
 }
 
 function BalanceAdjustmentRow({ adjustment }: { adjustment: FeedBalanceAdjustment }) {
