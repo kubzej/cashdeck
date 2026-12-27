@@ -30,6 +30,7 @@ test('reorders wallets with the drag handle and saves the new order', async ({ p
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Upravit pořadí' }).click()
   const source = page.getByRole('button', { name: 'Změnit pořadí peněženky AirBank' })
   const target = page.getByRole('button', { name: 'Změnit pořadí peněženky Hotovost' })
   const sourceBox = await source.boundingBox()
@@ -63,6 +64,7 @@ test('keeps the order and explains why when saving a new wallet order fails', as
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Upravit pořadí' }).click()
   const source = page.getByRole('button', { name: 'Změnit pořadí peněženky AirBank' })
   const target = page.getByRole('button', { name: 'Změnit pořadí peněženky Hotovost' })
   const sourceBox = await source.boundingBox()
@@ -109,3 +111,32 @@ function wallet(id: string, name: string, sortOrder: number): WalletFixture {
     openingBalanceLocked: false,
   }
 }
+
+test('keeps wallet actions out of the balance row and supports keyboard reordering', async ({ page }) => {
+  await mockAuthAndApi(page)
+  const walletApi = await mockWalletsApi(page, [
+    { ...wallet('wallet-1', 'Dlouhý název peněženky pro běžné platby', 0), currentBalanceCzk: -1234567 },
+    wallet('wallet-2', 'Hotovost', 1),
+  ])
+  await page.setViewportSize({ width: 320, height: 667 })
+  await page.goto('/')
+  await signIn(page)
+  await page.getByRole('button', { name: 'Peněženky', exact: true }).click()
+  const first = page.getByRole('listitem').first()
+  await expect(first).toContainText('-1 234 567 Kč')
+  await expect(first.getByRole('button', { name: /Možnosti peněženky/ })).toBeVisible()
+  await expect(first.getByRole('button', { name: /Změnit pořadí peněženky/ })).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+
+  await page.getByRole('button', { name: 'Upravit pořadí' }).click()
+  const handle = first.getByRole('button', { name: /Změnit pořadí peněženky/ })
+  await handle.focus()
+  await page.keyboard.press('Space')
+  await expect(handle).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('status')).toContainText('Hotovost')
+  await page.keyboard.press('Space')
+  await expect.poll(() => walletApi.wallets().map((item) => item.id)).toEqual(['wallet-2', 'wallet-1'])
+  await page.getByRole('button', { name: 'Hotovo', exact: true }).click()
+  await expect(page.getByRole('button', { name: /Změnit pořadí peněženky/ })).toHaveCount(0)
+})

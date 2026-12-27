@@ -117,7 +117,7 @@ test('keeps an overview label filter exact in both actual and planned activity, 
   // The summary card itself stays — it now always shows a running total for the active filters —
   // but it must drop the label-specific framing along with the label filter.
   const clearedSummary = page.locator('.selection-summary')
-  await expect(clearedSummary).toContainText('Celkem')
+  await expect(clearedSummary).toContainText('Čistý tok')
   await expect(clearedSummary).not.toContainText('Štítek')
   await expect(clearedSummary).not.toContainText('domácnost')
   await expect(page.getByRole('button', { name: 'Zrušit všechny filtry' })).toHaveCount(0)
@@ -133,7 +133,7 @@ test('uses actual wealth terminology and keeps edge tooltips inside the flow cha
   await expect(page.getByText('Odhadované bohatství', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Cashflow', exact: true }).click()
   const chart = page.getByLabel('Graf peněžního toku')
-  const bars = chart.locator('.overview-flow-chart__columns > button')
+  const bars = chart.locator('.overview-flow-chart__columns > span')
   const chartBox = await chart.boundingBox()
   if (!chartBox) throw new Error('Flow chart is not visible')
 

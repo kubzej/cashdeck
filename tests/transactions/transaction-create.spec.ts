@@ -33,10 +33,15 @@ test('validates, creates a label inline, and retries a failed transaction creati
   await expect(page.getByRole('button', { name: 'slavia' })).toHaveClass(/transaction-label-chip--selected/)
 
   transactionsApi.failNext('POST', { message: 'Uložení je dočasně nedostupné.' })
+  const failedRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url() === 'http://api.test/api/transactions')
   await page.getByRole('button', { name: 'Uložit transakci' }).click()
+  const firstKey = (await failedRequest).headers()['idempotency-key']
+  expect(firstKey).toBeTruthy()
   await expect(page.getByText('Transakci se nepodařilo uložit', { exact: true })).toBeVisible()
 
+  const retryRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url() === 'http://api.test/api/transactions')
   await page.getByRole('button', { name: 'Uložit transakci' }).click()
+  expect((await retryRequest).headers()['idempotency-key']).toBe(firstKey)
   await expect.poll(() => transactionsApi.transactions()).toEqual([
     expect.objectContaining({ walletId: wallet.id, categoryId: expenseCategory.id, amountCzk: 1290 }),
   ])

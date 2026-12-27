@@ -1,15 +1,21 @@
 .wallets-loading { display: grid; gap: 0.5rem; }
 .wallets-feedback { margin-block: auto; }
 .wallets-screen { display: grid; gap: 1rem; }
-.wallet-row { min-height: 5.5rem; }
-.wallet-row__content { align-self: center; gap: 0.25rem; }
-.wallet-icon { width: 2.25rem; height: 2.25rem; flex: 0 0 auto; align-self: center; color: var(--color-key-value); }
-.wallet-name { font-size: 0.9375rem; font-weight: 650; }
-.wallet-balance { white-space: nowrap; color: var(--color-foreground); font-family: var(--font-mono); font-size: 0.9375rem; font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.25; }
+.wallets-list-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.5rem; }
+.wallets-list-heading h2 { margin: 0; color: var(--color-muted-foreground); font-size: 0.8125rem; font-weight: 600; }
+.wallets-reorder-hint { margin: 0; color: var(--color-muted-foreground); font-size: 0.8125rem; }
+.wallet-row { min-height: 4.5rem; align-items: center; }
+.wallet-row__select { display: flex; flex: 1; min-width: 0; min-height: 2.75rem; height: auto; align-items: center; justify-content: flex-start; gap: 0.75rem; padding: 0.5rem 0; text-align: left; white-space: normal; }
+.wallet-row__content { display: grid; min-width: 0; align-self: center; gap: 0.25rem; }
+.wallet-icon { width: 2rem; height: 2rem; flex: 0 0 auto; align-self: center; color: var(--color-key-value); }
+.wallet-name { font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+.wallet-balance { color: var(--color-foreground); font-family: var(--font-mono); font-size: 1rem; font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.wallet-row__menu { display: grid; gap: 0.5rem; }
+.wallet-row__menu > button { justify-content: flex-start; }
 .wallet-drag-handle { touch-action: none; }
 .wallets-hidden-section { display: grid; gap: 0.625rem; }
 .wallets-hidden-toggle { justify-content: flex-start; gap: 0.5rem; padding-inline: 0; color: var(--color-muted-foreground); }
-.wallet-row--hidden { opacity: 0.72; border: 1px dashed var(--color-border); }
+.wallet-row--hidden { background: var(--color-muted); }
 .wallet-row--hidden .wallet-balance { color: var(--color-muted-foreground); }
 .balance-adjustment-dialog form { display: grid; }.balance-adjustment-dialog__body { display: grid; gap: 1rem; }.balance-adjustment-dialog__recorded { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 0.625rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-muted); padding: 0.75rem; color: var(--color-muted-foreground); font-size: 0.8125rem; }.balance-adjustment-dialog__recorded svg { width: 1.125rem; height: 1.125rem; color: var(--color-primary); }.balance-adjustment-dialog__recorded strong { grid-column: 2; color: var(--color-foreground); font-family: var(--font-mono); font-size: 1rem; font-variant-numeric: tabular-nums; }.balance-adjustment-dialog__difference { margin: 0; font-size: 0.875rem; font-weight: 600; }.balance-adjustment-dialog__difference--add { color: var(--color-positive); }.balance-adjustment-dialog__difference--subtract { color: var(--color-negative); }.balance-adjustment-dialog__difference--same { color: var(--color-muted-foreground); }
 .wallet-form-screen { display: grid; flex: 1; grid-template-rows: auto 1fr; gap: 1.5rem; padding-top: 0.75rem; }.wallet-form { display: grid; align-content: start; gap: 1.5rem; }

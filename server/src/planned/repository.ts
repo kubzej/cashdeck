@@ -6,6 +6,8 @@ import {
   projectRecurringRules,
   sortPlannedItems,
   summarizePlanned,
+  summarizeRecurringRules,
+  type PlannedSummary,
   type PlannedItem,
   type PlannedListInput,
   type PlannedListResult,
@@ -16,6 +18,7 @@ import {
 import { parseLabels } from '../parsing.js'
 
 export type PlannedRepository = {
+  getSummary(userId: string, input: PlannedListInput): Promise<PlannedSummary>
   listPlanned(userId: string, input: PlannedListInput): Promise<PlannedListResult>
 }
 
@@ -73,6 +76,17 @@ type RecurringRuleRow = {
 
 export function createPlannedRepository(pool: Pool): PlannedRepository {
   return {
+    async getSummary(userId, input) {
+      const range = getPlannedRange(input)
+      if (range.dateFrom > range.dateTo) return { count: 0, totalCzk: 0 }
+      const [transactions, transfers, recurringRules] = await Promise.all([
+        summarizeManualTransactions(pool, userId, range.dateFrom, range.dateTo, input),
+        summarizeManualTransfers(pool, userId, range.dateFrom, range.dateTo, input),
+        listRecurringProjectionRules(pool, userId, range.dateFrom, range.dateTo, input),
+      ])
+      const recurring = summarizeRecurringRules(recurringRules.map(toRecurringProjectionRule), input)
+      return { count: transactions.count + transfers.count + recurring.count, totalCzk: transactions.totalCzk + transfers.totalCzk + recurring.totalCzk }
+    },
     async listPlanned(userId, input) {
       const range = getPlannedRange(input)
       if (range.dateFrom > range.dateTo) return { items: [], summary: { count: 0, totalCzk: 0 } }
@@ -96,7 +110,7 @@ export function createPlannedRepository(pool: Pool): PlannedRepository {
   }
 }
 
-async function listManualTransactions(pool: Pool, userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
+function manualTransactionScope(userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
   const values: unknown[] = [userId, dateFrom, dateTo]
   const walletFilter = input.walletIds ? `and wallet.id = any($${values.push(input.walletIds)}::uuid[])` : ''
   const categoryFilter = input.categoryId ? `and t.category_id = $${values.push(input.categoryId)}::uuid` : ''
@@ -106,6 +120,77 @@ async function listManualTransactions(pool: Pool, userId: string, dateFrom: stri
       and selected_label.transaction_id = t.id
       and selected_label.label_id = $${values.push(input.labelId)}::uuid
   )` : ''
+  return {
+    values,
+    from: `    from transactions t
+    join wallets wallet on wallet.user_id = t.user_id and wallet.id = t.wallet_id
+    join categories category on category.user_id = t.user_id and category.id = t.category_id`,
+    where: `    where t.user_id = $1
+      and not wallet.is_hidden
+      and t.transaction_date between $2::date and $3::date
+      ${walletFilter}
+      ${categoryFilter}
+      ${labelFilter}`,
+  }
+}
+
+function manualTransferScope(userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
+  const values: unknown[] = [userId, dateFrom, dateTo]
+  const walletFilter = input.walletIds ? `and (source_wallet.id = any($${values.push(input.walletIds)}::uuid[]) or destination_wallet.id = any($${values.length}::uuid[]))` : ''
+  const categoryFilter = input.categoryId ? 'and false' : ''
+  const labelFilter = input.labelId ? `and exists (
+    select 1 from transfer_labels selected_label
+    where selected_label.user_id = tr.user_id
+      and selected_label.transfer_id = tr.id
+      and selected_label.label_id = $${values.push(input.labelId)}::uuid
+  )` : ''
+  return {
+    values,
+    from: `    from transfers tr
+    join wallets source_wallet on source_wallet.user_id = tr.user_id and source_wallet.id = tr.source_wallet_id
+    join wallets destination_wallet on destination_wallet.user_id = tr.user_id and destination_wallet.id = tr.destination_wallet_id`,
+    where: `    where tr.user_id = $1
+      and not source_wallet.is_hidden
+      and not destination_wallet.is_hidden
+      and tr.transfer_date between $2::date and $3::date
+      ${walletFilter}
+      ${categoryFilter}
+      ${labelFilter}`,
+  }
+}
+
+type ManualSummaryRow = { count: string; total_czk: string }
+function toSummary(row?: ManualSummaryRow): PlannedSummary {
+  return { count: Number(row?.count ?? 0), totalCzk: Number(row?.total_czk ?? 0) }
+}
+
+async function summarizeManualTransactions(pool: Pool, userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
+  const { values, from, where } = manualTransactionScope(userId, dateFrom, dateTo, input)
+  const result = await pool.query<ManualSummaryRow>(`
+    select count(*)::text as count,
+      coalesce(sum(case category.direction when 'income' then t.amount_czk else -t.amount_czk end), 0)::text as total_czk
+    ${from}
+    ${where}
+  `, values)
+  return toSummary(result.rows[0])
+}
+
+async function summarizeManualTransfers(pool: Pool, userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
+  const { values, from, where } = manualTransferScope(userId, dateFrom, dateTo, input)
+  // Transfers are neutral across all wallets; with a selection, include only each selected side.
+  const impact = input.walletIds
+    ? '(case when tr.source_wallet_id = any($4::uuid[]) then -tr.amount_czk else 0 end + case when tr.destination_wallet_id = any($4::uuid[]) then tr.amount_czk else 0 end)'
+    : '0'
+  const result = await pool.query<ManualSummaryRow>(`
+    select count(*)::text as count, coalesce(sum(${impact}), 0)::text as total_czk
+    ${from}
+    ${where}
+  `, values)
+  return toSummary(result.rows[0])
+}
+
+async function listManualTransactions(pool: Pool, userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
+  const { values, from, where } = manualTransactionScope(userId, dateFrom, dateTo, input)
   const result = await pool.query<ManualTransactionRow>(`
     select t.id, t.wallet_id, wallet.name as wallet_name, t.category_id,
       category.name as category_name, category.icon_key as category_icon_key,
@@ -116,32 +201,17 @@ async function listManualTransactions(pool: Pool, userId: string, dateFrom: stri
           filter (where label.id is not null),
         '[]'::json
       ) as labels
-    from transactions t
-    join wallets wallet on wallet.user_id = t.user_id and wallet.id = t.wallet_id
-    join categories category on category.user_id = t.user_id and category.id = t.category_id
+    ${from}
     left join transaction_labels transaction_label on transaction_label.user_id = t.user_id and transaction_label.transaction_id = t.id
     left join labels label on label.user_id = t.user_id and label.id = transaction_label.label_id
-    where t.user_id = $1
-      and not wallet.is_hidden
-      and t.transaction_date between $2::date and $3::date
-      ${walletFilter}
-      ${categoryFilter}
-      ${labelFilter}
+    ${where}
     group by t.id, t.wallet_id, wallet.name, t.category_id, category.name, category.icon_key, category.color_key, category.direction
   `, values)
   return result.rows
 }
 
 async function listManualTransfers(pool: Pool, userId: string, dateFrom: string, dateTo: string, input: PlannedListInput) {
-  const values: unknown[] = [userId, dateFrom, dateTo]
-  const walletFilter = input.walletIds ? `and (source_wallet.id = any($${values.push(input.walletIds)}::uuid[]) or destination_wallet.id = any($${values.length}::uuid[]))` : ''
-  const categoryFilter = input.categoryId ? 'and false' : ''
-  const labelFilter = input.labelId ? `and exists (
-    select 1 from transfer_labels selected_label
-    where selected_label.user_id = tr.user_id
-      and selected_label.transfer_id = tr.id
-      and selected_label.label_id = $${values.push(input.labelId)}::uuid
-  )` : ''
+  const { values, from, where } = manualTransferScope(userId, dateFrom, dateTo, input)
   const result = await pool.query<ManualTransferRow>(`
     select tr.id, tr.source_wallet_id, source_wallet.name as source_wallet_name,
       tr.destination_wallet_id, destination_wallet.name as destination_wallet_name,
@@ -151,18 +221,10 @@ async function listManualTransfers(pool: Pool, userId: string, dateFrom: string,
           filter (where label.id is not null),
         '[]'::json
       ) as labels
-    from transfers tr
-    join wallets source_wallet on source_wallet.user_id = tr.user_id and source_wallet.id = tr.source_wallet_id
-    join wallets destination_wallet on destination_wallet.user_id = tr.user_id and destination_wallet.id = tr.destination_wallet_id
+    ${from}
     left join transfer_labels transfer_label on transfer_label.user_id = tr.user_id and transfer_label.transfer_id = tr.id
     left join labels label on label.user_id = tr.user_id and label.id = transfer_label.label_id
-    where tr.user_id = $1
-      and not source_wallet.is_hidden
-      and not destination_wallet.is_hidden
-      and tr.transfer_date between $2::date and $3::date
-      ${walletFilter}
-      ${categoryFilter}
-      ${labelFilter}
+    ${where}
     group by tr.id, tr.source_wallet_id, source_wallet.name, tr.destination_wallet_id, destination_wallet.name
   `, values)
   return result.rows

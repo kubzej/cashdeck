@@ -103,10 +103,36 @@ export function projectRecurringRules(rules: RecurringProjectionRule[], input: P
   const range = getPlannedRange(input, today)
   if (range.dateFrom > range.dateTo) return []
 
+  return matchingRules(rules, input).flatMap((rule) => projectRule(rule, range.dateFrom, range.dateTo, input.walletIds))
+}
+
+function matchingRules(rules: RecurringProjectionRule[], input: PlannedListInput) {
   return rules
     .filter((rule) => !input.categoryId || (rule.kind === 'transaction' && rule.categoryId === input.categoryId))
     .filter((rule) => !input.labelId || rule.labels.some((label) => label.id === input.labelId))
-    .flatMap((rule) => projectRule(rule, range.dateFrom, range.dateTo, input.walletIds))
+}
+
+// Share the calendar projection with the item list, but count the dates without constructing
+// or sorting thousands of otherwise discarded projected rows.
+export function summarizeRecurringRules(rules: RecurringProjectionRule[], input: PlannedListInput, today = getPragueToday()): PlannedSummary {
+  const range = getPlannedRange(input, today)
+  const summary: PlannedSummary = { count: 0, totalCzk: 0 }
+  if (range.dateFrom > range.dateTo) return summary
+  for (const rule of matchingRules(rules, input)) {
+    let impact: number
+    if (rule.kind === 'transaction') {
+      if (!rule.categoryDirection) throw new Error('Opakování transakce nemá úplná data.')
+      impact = rule.categoryDirection === 'income' ? rule.amountCzk : -rule.amountCzk
+    } else {
+      if (!rule.sourceWalletId || !rule.destinationWalletId) throw new Error('Opakování převodu nemá úplná data.')
+      impact = calculateTransferImpactCzk({ amountCzk: rule.amountCzk, sourceWalletId: rule.sourceWalletId, destinationWalletId: rule.destinationWalletId, selectedWalletIds: input.walletIds })
+    }
+    for (const _date of occurrenceDates(rule, range.dateFrom, range.dateTo)) {
+      summary.count += 1
+      summary.totalCzk += impact
+    }
+  }
+  return summary
 }
 
 export function summarizePlanned(items: PlannedItem[]): PlannedSummary {
@@ -131,20 +157,13 @@ export function getPlannedItemDate(item: PlannedItem) {
 }
 
 function projectRule(rule: RecurringProjectionRule, dateFrom: string, dateTo: string, selectedWalletIds: string[] | null): PlannedItem[] {
-  const items: PlannedItem[] = []
+  return Array.from(occurrenceDates(rule, dateFrom, dateTo), (date) => toProjectedItem(rule, date, selectedWalletIds))
+}
+
+function* occurrenceDates(rule: RecurringProjectionRule, dateFrom: string, dateTo: string): Generator<string> {
   let occurrenceDate = rule.nextOccurrenceDate
-
-  while (occurrenceDate < dateFrom && (rule.endsOn === null || occurrenceDate <= rule.endsOn)) {
-    occurrenceDate = getNextOccurrenceDate({
-      frequency: rule.frequency,
-      customIntervalDays: rule.customIntervalDays,
-      scheduleAnchorDate: rule.scheduleAnchorDate,
-      nextOccurrenceDate: occurrenceDate,
-    })
-  }
-
   while (occurrenceDate <= dateTo && (rule.endsOn === null || occurrenceDate <= rule.endsOn)) {
-    items.push(toProjectedItem(rule, occurrenceDate, selectedWalletIds))
+    if (occurrenceDate >= dateFrom) yield occurrenceDate
     occurrenceDate = getNextOccurrenceDate({
       frequency: rule.frequency,
       customIntervalDays: rule.customIntervalDays,
@@ -152,8 +171,6 @@ function projectRule(rule: RecurringProjectionRule, dateFrom: string, dateTo: st
       nextOccurrenceDate: occurrenceDate,
     })
   }
-
-  return items
 }
 
 function toProjectedItem(rule: RecurringProjectionRule, occurrenceDate: string, selectedWalletIds: string[] | null): PlannedItem {

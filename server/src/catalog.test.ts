@@ -48,7 +48,7 @@ test('values the catalog owns are not written out as literal unions', () => {
 })
 
 test('limits owned by the catalog are not repeated as bare numbers', () => {
-  expect(find(/maxLength=\{(?:2000|120)\}/)).toEqual([])
+  expect(find(/maxLength=\{(?:2000|120|100)\}/)).toEqual([])
   expect(find(/10_000_000_000|10000000000/)).toEqual([])
-  expect(find(/\.length\s*>\s*(?:2000|120)\b/)).toEqual([])
+  expect(find(/\.length\s*>\s*(?:2000|120|100)\b/)).toEqual([])
 })

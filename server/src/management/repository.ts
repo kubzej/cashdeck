@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../database.js'
+import { createdReceipt, deleteFinancialResource, requiredReceiptId, withIdempotentCreation } from '../idempotency.js'
 import type { CategoryDirection, CategoryIconKey, ColorKey, WalletType } from './domain.js'
 import { DomainError } from './domain.js'
 import { getPragueToday } from '../recurring/schedule.js'
@@ -87,11 +88,11 @@ type LabelCursor = {
 export type ManagementRepository = {
   listWallets(userId: string, includeHidden: boolean): Promise<Wallet[]>
   getWallet(userId: string, walletId: string): Promise<Wallet | null>
-  createWallet(userId: string, input: CreateWalletInput): Promise<Wallet>
+  createWallet(userId: string, input: CreateWalletInput, key?: string): Promise<Wallet>
   updateWallet(userId: string, walletId: string, input: UpdateWalletInput): Promise<Wallet | null>
   reorderWallets(userId: string, walletIds: string[]): Promise<void>
   deleteWallet(userId: string, walletId: string): Promise<boolean>
-  createBalanceAdjustment(userId: string, walletId: string, actualBalanceCzk: number): Promise<BalanceAdjustmentResult | null>
+  createBalanceAdjustment(userId: string, walletId: string, actualBalanceCzk: number, key?: string): Promise<BalanceAdjustmentResult | null>
   listCategories(userId: string): Promise<Category[]>
   createCategory(userId: string, input: CreateCategoryInput): Promise<Category>
   updateCategory(userId: string, categoryId: string, input: UpdateCategoryInput): Promise<Category | null>
@@ -289,25 +290,36 @@ export function createManagementRepository(pool: Pool): ManagementRepository {
       return result.rows[0] ? toWallet(result.rows[0]) : null
     },
 
-    async createWallet(userId, input) {
-      const result = await pool.query<WalletRow>(
-        `with next_order as (
-           select coalesce(max(sort_order) + 1, 0) as sort_order
-           from wallets
-           where user_id = $1
-         )
-         insert into wallets (user_id, name, color_key, wallet_type, counts_toward_independence, available_now, opening_balance_czk, opening_balance_date, sort_order)
-         select $1, $2, $3, $4, $5, $6, $7, $8, next_order.sort_order
-         from next_order
-         returning id, name, color_key, wallet_type, counts_toward_independence, available_now, opening_balance_czk,
-           opening_balance_czk as current_balance_czk,
-           to_char(opening_balance_date, 'YYYY-MM-DD') as opening_balance_date,
-           sort_order, is_hidden, false as opening_balance_locked`,
-        [userId, input.name, input.colorKey, input.walletType ?? 'other', input.countsTowardIndependence ?? false, input.availableNow ?? false, input.openingBalanceCzk, input.openingBalanceDate],
-      )
+    async createWallet(userId, input, key) {
+      const create = async (queryable: Pick<Pool, 'query'>) => {
+        const result = await queryable.query<WalletRow>(
+          `with next_order as (
+             select coalesce(max(sort_order) + 1, 0) as sort_order
+             from wallets
+             where user_id = $1
+           )
+           insert into wallets (user_id, name, color_key, wallet_type, counts_toward_independence, available_now, opening_balance_czk, opening_balance_date, sort_order)
+           select $1, $2, $3, $4, $5, $6, $7, $8, next_order.sort_order
+           from next_order
+           returning id, name, color_key, wallet_type, counts_toward_independence, available_now, opening_balance_czk,
+             opening_balance_czk as current_balance_czk,
+             to_char(opening_balance_date, 'YYYY-MM-DD') as opening_balance_date,
+             sort_order, is_hidden, false as opening_balance_locked`,
+          [userId, input.name, input.colorKey, input.walletType ?? 'other', input.countsTowardIndependence ?? false, input.availableNow ?? false, input.openingBalanceCzk, input.openingBalanceDate],
+        )
 
+        return toWallet(result.rows[0])
+      }
+      const wallet = key ? await withIdempotentCreation(pool, userId, 'wallet', key, input, create,
+        (result) => createdReceipt(result.id),
+        async (client, receipt) => {
+          const result = await client.query<WalletRow>(`${walletSelect} where w.user_id = $1 and w.id = $2`, [userId, requiredReceiptId(receipt)])
+          if (!result.rows[0]) throw new DomainError(409, 'Původní peněženka už neexistuje.')
+          return toWallet(result.rows[0])
+        },
+      ) : await create(pool)
       invalidateWealthCache()
-      return toWallet(result.rows[0])
+      return wallet
     },
 
     async updateWallet(userId, walletId, input) {
@@ -356,16 +368,13 @@ export function createManagementRepository(pool: Pool): ManagementRepository {
     },
 
     async deleteWallet(userId, walletId) {
-      const result = await pool.query(
-        `delete from wallets where user_id = $1 and id = $2 returning id`,
-        [userId, walletId],
-      )
-      if (result.rows[0]) invalidateWealthCache()
-      return Boolean(result.rows[0])
+      const deleted = await deleteFinancialResource(pool, userId, 'wallet', walletId)
+      if (deleted) invalidateWealthCache()
+      return deleted
     },
 
-    async createBalanceAdjustment(userId, walletId, actualBalanceCzk) {
-      const result = await withTransaction(pool, async (client) => {
+    async createBalanceAdjustment(userId, walletId, actualBalanceCzk, key) {
+      const result = await withIdempotentCreation(pool, userId, 'balance-adjustment', key, { walletId, actualBalanceCzk }, async (client) => {
         const lockedWallet = await client.query<{ id: string }>(
           `select id
            from wallets
@@ -401,6 +410,21 @@ export function createManagementRepository(pool: Pool): ManagementRepository {
             operation: adjustment.operation,
             adjustmentDate: adjustment.adjustment_date,
           },
+          currentBalanceCzk: actualBalanceCzk,
+        }
+      }, (result) => result?.adjustment ? createdReceipt(result.adjustment.id) : { resourceId: null, outcome: result ? 'no_change' : 'missing' },
+      async (client, receipt) => {
+        if (receipt.outcome === 'missing') return null
+        if (receipt.outcome === 'no_change') return { adjustment: null, currentBalanceCzk: actualBalanceCzk }
+        const stored = await client.query<BalanceAdjustmentRow>(
+          `select id, wallet_id, amount_czk, operation, to_char(adjustment_date, 'YYYY-MM-DD') as adjustment_date
+           from balance_adjustments where user_id = $1 and wallet_id = $2 and id = $3`,
+          [userId, walletId, requiredReceiptId(receipt)],
+        )
+        const adjustment = stored.rows[0]
+        if (!adjustment) throw new DomainError(409, 'Původní vyrovnání už neexistuje.')
+        return {
+          adjustment: { id: adjustment.id, walletId: adjustment.wallet_id, amountCzk: Number(adjustment.amount_czk), operation: adjustment.operation, adjustmentDate: adjustment.adjustment_date },
           currentBalanceCzk: actualBalanceCzk,
         }
       })

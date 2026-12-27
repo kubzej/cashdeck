@@ -1,3 +1,4 @@
+import { readCatalog } from '../../lib/catalog-cache'
 import { apiRequest } from '../../lib/api-client'
 
 export type Label = {
@@ -15,7 +16,8 @@ export async function listLabels({ query, cursor, limit = 50, sort = 'alphabetic
   if (query) search.set('q', query)
   if (cursor) search.set('cursor', cursor)
   if (sort !== 'alphabetical') search.set('sort', sort)
-  return apiRequest<LabelPage>(`/labels?${search.toString()}`, signal ? { signal } : {})
+  const fetchPage = () => apiRequest<LabelPage>(`/labels?${search.toString()}`, signal ? { signal } : {})
+  return sort === 'recent' && !query && !cursor ? readCatalog('labels', search.toString(), fetchPage, signal) : fetchPage()
 }
 
 export async function createLabel(name: string) {

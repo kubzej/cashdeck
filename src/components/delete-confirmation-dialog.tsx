@@ -18,6 +18,7 @@ type DeleteConfirmationDialogProps = {
   triggerLabel: string
   triggerClassName?: string
   isDeleting?: boolean
+  disabled?: boolean
   // Shown inside the dialog: an error rendered on the page behind it would sit under the backdrop.
   error?: string | null
   onConfirm: () => void
@@ -29,12 +30,13 @@ export function DeleteConfirmationDialog({
   triggerLabel,
   triggerClassName,
   isDeleting = false,
+  disabled = false,
   error = null,
   onConfirm,
 }: DeleteConfirmationDialogProps) {
   return (
     <AlertDialog>
-      <AlertDialogTrigger render={<Button variant="ghost" size="icon" className={`delete-confirmation-trigger ${triggerClassName ?? ''}`.trim()} aria-label={triggerLabel} title={triggerLabel} />}>
+      <AlertDialogTrigger disabled={disabled || isDeleting} render={<Button variant="ghost" size="icon" className={`delete-confirmation-trigger ${triggerClassName ?? ''}`.trim()} aria-label={triggerLabel} title={triggerLabel} />}>
         <Trash2 aria-hidden="true" />
       </AlertDialogTrigger>
       <AlertDialogContent>

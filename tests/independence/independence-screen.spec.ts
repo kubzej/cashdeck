@@ -128,8 +128,9 @@ test('shows a wealth trend chart with a tooltip on the last point', async ({ pag
   await expect(chart).toContainText('2 000 000 Kč')
   await expect(page.getByText('prosinec 2025', { exact: true })).toBeVisible()
 
-  const lastPoint = page.getByRole('button', { name: /prosinec 2025: 2\s?000\s?000 Kč/ })
-  await lastPoint.focus()
+  const cursor = page.getByRole('slider', { name: 'Vývoj investičního jmění' })
+  await cursor.focus()
+  await cursor.press('End')
   await expect(page.locator('.independence-wealth-trend__tooltip')).toContainText('2 000 000 Kč')
 })
 

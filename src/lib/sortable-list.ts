@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
+import { KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 
 type SortableListOptions = {
   onStart: () => void
@@ -24,7 +25,7 @@ export function moveItem<T extends { id: string }>(items: T[], activeId: string,
  * shown stays with the screen (`persist` and `onError`).
  */
 export function useSortableList({ onStart, onError }: SortableListOptions) {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
   const [isReordering, setIsReordering] = useState(false)
 
   async function handleDragEnd<T extends { id: string }>(event: DragEndEvent, items: T[], persist: (reordered: T[]) => Promise<void>) {

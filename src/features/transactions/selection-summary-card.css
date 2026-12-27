@@ -1,0 +1,28 @@
+.selection-summary { display: grid; min-width: 0; gap: 0.375rem; padding: 0.75rem 1rem; color: var(--color-foreground); }
+.selection-summary__header { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.selection-summary__icon { display: inline-grid; width: 2rem; height: 2rem; flex: 0 0 auto; place-items: center; border-radius: var(--radius-md); background: color-mix(in oklab, var(--color-key-value, var(--color-primary)) 14%, var(--color-card)); color: var(--color-key-value, var(--color-primary)); }
+.selection-summary__icon svg { width: 1rem; height: 1rem; }
+.selection-summary__kicker { color: var(--color-muted-foreground); font-size: 0.75rem; }
+.selection-summary__name { min-width: 0; overflow-wrap: anywhere; font-size: 0.875rem; font-weight: 650; }
+.selection-summary__headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.selection-summary__amount { color: var(--color-positive); font-family: var(--font-mono); font-size: 1.5rem; font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; }
+.selection-summary__amount--expense { color: var(--color-negative); }
+.selection-summary__trend { display: inline-flex; align-items: center; gap: 0.25rem; border-radius: var(--radius-full); background: var(--color-muted); padding: 0.125rem 0.5rem; color: var(--color-muted-foreground); font-size: 0.75rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.selection-summary__trend svg { width: 0.8125rem; height: 0.8125rem; }
+.selection-summary__trend--positive { background: color-mix(in oklab, var(--color-positive) 10%, var(--color-card)); color: var(--color-positive); }
+.selection-summary__trend--negative { background: color-mix(in oklab, var(--color-negative) 10%, var(--color-card)); color: var(--color-negative); }
+.selection-summary__meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.5rem; color: var(--color-muted-foreground); font-size: 0.75rem; }
+.selection-summary__sparkline-wrap { display: grid; gap: 0.25rem; min-width: 0; }
+.selection-summary__sparkline { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 2.75rem; min-width: 0; border-radius: var(--radius-sm); touch-action: pan-y; cursor: crosshair; }
+.selection-summary__sparkline-total { position: absolute; inset: 0; background: repeating-linear-gradient(135deg, var(--color-border) 0 1px, transparent 1px 4px); pointer-events: none; }
+.selection-summary__sparkline-zero { position: absolute; left: 0; right: 0; height: 1px; background: var(--color-border); pointer-events: none; }
+.selection-summary__sparkline > span { position: relative; min-width: 0; }
+.selection-summary__sparkline > span[data-active] { background: color-mix(in oklab, var(--color-primary) 10%, transparent); }
+.selection-summary__sparkline i { position: absolute; left: 10%; right: 10%; border-radius: var(--radius-sm) var(--radius-sm) 0 0; background: var(--color-primary); }
+.selection-summary__sparkline .is-positive i { background: var(--color-positive); }
+.selection-summary__sparkline .is-negative i { border-radius: 0 0 var(--radius-sm) var(--radius-sm); background: var(--color-negative); }
+.selection-summary__sparkline .is-neutral i { background: var(--color-border); }
+.selection-summary__sparkline-dates { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.5rem; color: var(--color-muted-foreground); font-size: 0.6875rem; }
+.selection-summary__sparkline-tooltip { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; justify-content: space-between; align-items: baseline; border-radius: var(--radius-sm); background: var(--color-muted); padding: 0.5rem; color: var(--color-foreground); font-size: 0.75rem; }
+.selection-summary__sparkline-tooltip strong { font-family: var(--font-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.selection-summary--loading { grid-auto-flow: column; grid-template-columns: 2.5rem 1fr; align-items: center; pointer-events: none; }

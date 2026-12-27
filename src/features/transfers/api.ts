@@ -26,8 +26,8 @@ export type TransferInput = {
   labelIds: string[]
 }
 
-export function createTransfer(input: TransferInput) {
-  return apiRequest<Transfer>('/transfers', { method: 'POST', body: JSON.stringify(input) })
+export function createTransfer(input: TransferInput, key?: string) {
+  return apiRequest<Transfer>('/transfers', { method: 'POST', ...(key ? { headers: { 'Idempotency-Key': key } } : {}), body: JSON.stringify(input) })
 }
 
 export function updateTransfer(transferId: string, input: TransferInput) {

@@ -1,3 +1,4 @@
+import { MAX_SEARCH_LENGTH } from './catalog.js'
 import { expect, test } from 'vitest'
 import { escapeLikePattern, parseLabelIds, parseLabels, parseLimit, parseOptionalNote, parsePositiveAmount, parseSearch, parseWalletIds } from './parsing.js'
 import { parseRecurringRule } from './recurring/domain.js'
@@ -15,7 +16,8 @@ test('wallet ids: comma-separated UUIDs, at most 50, no duplicates', () => {
 test('search: trimmed, blank means no search, at most 100 characters', () => {
   expect(parseSearch('  Oneplay ')).toBe('Oneplay')
   expect(parseSearch('   ')).toBeNull()
-  expect(() => parseSearch('x'.repeat(101))).toThrow('Hledání může mít nejvýše 100 znaků.')
+  expect(parseSearch('x'.repeat(MAX_SEARCH_LENGTH))).toHaveLength(MAX_SEARCH_LENGTH)
+  expect(() => parseSearch('x'.repeat(MAX_SEARCH_LENGTH + 1))).toThrow(`Hledání může mít nejvýše ${MAX_SEARCH_LENGTH} znaků.`)
 })
 
 test('limit: a whole number between 1 and 100', () => {

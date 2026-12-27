@@ -19,10 +19,11 @@ export async function mockPlannedApi(page: Page, items: PlannedItem[]) {
       await route.fulfill({ contentType: 'application/json', status: failure.status, body: JSON.stringify({ error: failure.message }) })
       return
     }
-    requests.push(route.request().url())
+    const url = new URL(route.request().url())
+    requests.push(url.toString())
     await route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ items, summary: summarize(items) } satisfies PlannedResult),
+      body: JSON.stringify(url.pathname.endsWith('/summary') ? summarize(items) : { items, summary: summarize(items) } satisfies PlannedResult),
     })
   })
 

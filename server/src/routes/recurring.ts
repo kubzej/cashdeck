@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify'
 import type { AuthGuard } from '../auth.js'
+import { parseIdempotencyKey } from '../idempotency.js'
 import { DomainError, parseUuid } from '../management/domain.js'
 import { assertForwardSchedule, parseRecurringRule } from '../recurring/domain.js'
 import type { RecurringRuleRepository } from '../recurring/repository.js'
@@ -18,8 +19,11 @@ export function createRecurringRuleRoutes(repository: RecurringRuleRepository, r
     app.post('/api/recurring-rules', { preHandler: requireAuth }, async (request, reply) => {
       const today = getPragueToday()
       const input = parseRecurringRule(request.body)
-      assertForwardSchedule(input.nextOccurrenceDate, input.endsOn, today)
-      const rule = await repository.createRule(request.authUser.id, input, today)
+      const key = parseIdempotencyKey(request.headers['idempotency-key'])
+      if (!key) assertForwardSchedule(input.nextOccurrenceDate, input.endsOn, today)
+      const rule = key
+        ? await repository.createRule(request.authUser.id, input, today, key)
+        : await repository.createRule(request.authUser.id, input, today)
       return reply.code(201).send(rule)
     })
 

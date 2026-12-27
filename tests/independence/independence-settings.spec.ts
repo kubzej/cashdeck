@@ -37,6 +37,7 @@ test('hides the wallet independence flags until independence settings have been 
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Broker' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Broker' }).click()
   await expect(page.getByText('Počítá se do nezávislosti?', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Zpět na peněženky' }).click()
@@ -51,6 +52,7 @@ test('hides the wallet independence flags until independence settings have been 
   await page.getByRole('button', { name: 'Zpět do nastavení' }).click()
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Broker' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Broker' }).click()
   await expect(page.getByText('Počítá se do nezávislosti?', { exact: true })).toBeVisible()
 })
@@ -63,6 +65,7 @@ test('only allows "available now" once "counts toward independence" is on, in th
   await signIn(page)
 
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: 'Možnosti peněženky Broker' }).click()
   await page.getByRole('button', { name: 'Spravovat peněženku Broker' }).click()
 
   await expect(page.getByText('Dostupné hned?', { exact: true })).toHaveCount(0)
@@ -194,4 +197,32 @@ test('a failed delete of an irregular expense is explained inside the dialog and
 
   await page.getByRole('alertdialog').getByRole('button', { name: 'Smazat', exact: true }).click()
   await expect(page.getByText('Výměna auta', { exact: true })).toHaveCount(0)
+})
+
+test('saving an irregular expense preserves unsaved independence settings and guards leaving', async ({ page }) => {
+  await mockAuthAndApi(page)
+  await mockWalletsApi(page, [wallet])
+  const independenceApi = await mockIndependenceApi(page, { settings: savedSettings })
+  await page.goto('/')
+  await signIn(page)
+
+  await page.getByRole('button', { name: 'Nastavení', exact: true }).click()
+  await page.getByRole('button', { name: 'Nastavení nezávislosti' }).click()
+  const rate = page.getByLabel('Výběrová sazba (%)')
+  await rate.fill('5')
+  await page.getByRole('button', { name: 'Přidat nepravidelný výdaj' }).click()
+  await page.getByLabel('Název').fill('Kolo')
+  await page.getByLabel('Částka').fill('10000')
+  await page.getByLabel('Frekvence (roky)').fill('5')
+  await page.getByRole('button', { name: 'Přidat', exact: true }).click()
+  await expect(page.getByText('Kolo', { exact: true })).toBeVisible()
+  await expect(rate).toHaveValue('5')
+  expect(independenceApi.settings()?.withdrawalRatePercent).toBe(savedSettings.withdrawalRatePercent)
+  await page.getByRole('button', { name: 'Zpět do nastavení' }).click()
+  await expect(page.getByRole('alertdialog').getByText('Zahodit změny?')).toBeVisible()
+  await page.getByRole('button', { name: 'Pokračovat v úpravách' }).click()
+  await expect(rate).toHaveValue('5')
+  await page.getByRole('button', { name: 'Uložit nastavení' }).click()
+  await expect(page.getByText('Nastavení uloženo', { exact: true })).toBeVisible()
+  expect(independenceApi.settings()?.withdrawalRatePercent).toBe(5)
 })

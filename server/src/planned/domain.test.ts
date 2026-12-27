@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { getPlannedRange, parsePlannedListQuery, projectRecurringRules, summarizePlanned, type RecurringProjectionRule } from './domain.js'
+import { getPlannedRange, parsePlannedListQuery, projectRecurringRules, summarizePlanned, summarizeRecurringRules, type RecurringProjectionRule } from './domain.js'
 
 const rule: RecurringProjectionRule = {
   id: 'rule-1', name: 'Nájem', kind: 'transaction', amountCzk: 23_000,
@@ -62,4 +62,18 @@ test('limits the projected range to two years ahead, ignoring any past part of t
   expect(parsePlannedListQuery({ dateFrom: '2020-01-01', dateTo: '2028-10-28' }, today).dateTo).toBe('2028-10-28')
   expect(() => parsePlannedListQuery({ dateFrom: '2026-10-28', dateTo: '2028-10-30' }, today)).toThrow('Naplánované lze zobrazit nejvýš na dva roky dopředu.')
   expect(() => parsePlannedListQuery({ dateFrom: '2026-10-28', dateTo: '9999-12-31' }, today)).toThrow('Naplánované lze zobrazit nejvýš na dva roky dopředu.')
+})
+
+test('computes a lightweight recurring summary matching the detailed projection', () => {
+  const transferRule: RecurringProjectionRule = {
+    ...rule, id: 'rule-2', kind: 'transfer', walletId: null, walletName: null,
+    categoryId: null, categoryName: null, categoryDirection: null, categoryColorKey: null, categoryIconKey: null,
+    sourceWalletId: 'wallet-1', sourceWalletName: 'Běžný účet', destinationWalletId: 'wallet-2', destinationWalletName: 'Spoření',
+    frequency: 'daily', amountCzk: 150, nextOccurrenceDate: '2026-08-21', endsOn: '2026-08-23',
+  }
+  for (const walletIds of [null, ['wallet-1'], ['wallet-1', 'wallet-2']]) {
+    const input = { walletIds, dateFrom: '2026-08-01', dateTo: '2026-09-30' }
+    expect(summarizeRecurringRules([rule, transferRule], input, '2026-08-20'))
+      .toEqual(summarizePlanned(projectRecurringRules([rule, transferRule], input, '2026-08-20')))
+  }
 })

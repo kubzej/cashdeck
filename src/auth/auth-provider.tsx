@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AuthContext, type AuthSession, type AuthStatus } from './auth-context'
 import { ApiError, setUnauthorizedHandler, unlock as requestUnlock, verifyBackendSession } from '../lib/api-client'
+import { setCatalogSession } from '../lib/catalog-cache'
 import { clearStoredSessionToken, getStoredSessionToken, setStoredSessionToken } from '../lib/session-token'
 
 const isApiConfigured = Boolean(import.meta.env.VITE_API_URL?.trim())
@@ -12,12 +13,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     if (!isApiConfigured) {
+      setCatalogSession(null)
       setStatus('unavailable')
       setSession(null)
       return
     }
 
-    if (!(await getStoredSessionToken())) {
+    const storedToken = await getStoredSessionToken()
+    if (!storedToken) {
+      setCatalogSession(null)
       setSession(null)
       setStatus('signed-out')
       return
@@ -32,9 +36,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Renewed token from the API; an API that predates sliding sessions omits it, and the
       // current token then simply stays in place.
       if (typeof result.token === 'string') setStoredSessionToken(result.token)
+      setCatalogSession(typeof result.token === 'string' ? result.token : storedToken)
       setSession({ userId: result.userId })
       setStatus('signed-in')
     } catch (error) {
+      setCatalogSession(null)
       setSession(null)
       if (error instanceof ApiError && error.status === 401) {
         // The API itself says the token is no good.
@@ -62,6 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null
     } catch (error) {
       const message = error instanceof ApiError ? error.message : 'Odemčení se nepodařilo. Zkus to znovu.'
+      setCatalogSession(null)
       setStatus('signed-out')
       setErrorMessage(message)
       return message
@@ -69,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshSession])
 
   const signOut = useCallback(async () => {
+    setCatalogSession(null)
     clearStoredSessionToken()
     setSession(null)
     setStatus('signed-out')

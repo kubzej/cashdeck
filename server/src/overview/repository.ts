@@ -30,7 +30,7 @@ export type OverviewSeriesPoint = { date: string; valueCzk: number }
 export type OverviewFlowPoint = { date: string; incomeCzk: number; expenseCzk: number }
 
 export type OverviewMetrics = {
-  range: { dateFrom: string; dateTo: string; earliestActivityDate: string | null; granularity: OverviewGranularity }
+  range: { dateFrom: string; dateTo: string; earliestActivityDate: string | null; granularity: OverviewGranularity; isFuture?: boolean }
   wealth: { amountCzk: number; changeCzk: number }
   flow: { incomeCzk: number; expenseCzk: number; cashflowCzk: number }
   wealthSeries: OverviewSeriesPoint[]
@@ -42,7 +42,18 @@ export type OverviewMetrics = {
 export type OverviewSelectionSeriesPoint = { date: string; amountCzk: number }
 export type OverviewSelectionTrend = { previous: { amountCzk: number }; series: OverviewSelectionSeriesPoint[] }
 
+export type OverviewSummaryInput = OverviewInput & Pick<OverviewSelectionInput, 'type' | 'id'>
+export type OverviewSummary = {
+  range: Pick<OverviewMetrics['range'], 'dateFrom' | 'dateTo' | 'granularity'> & { isFuture?: boolean }
+  amountCzk: number
+  transactionCount: number
+  transferCount: number
+  category: { iconKey: string; colorKey: string } | null
+  trend: OverviewSelectionTrend | null
+}
+
 export type OverviewRepository = {
+  getSummary(userId: string, input: OverviewSummaryInput): Promise<OverviewSummary>
   getOverview(userId: string, input: OverviewInput): Promise<OverviewMetrics>
   getSelectionTrend(userId: string, input: OverviewSelectionInput): Promise<OverviewSelectionTrend>
 }
@@ -60,15 +71,65 @@ function walletCacheKey(walletIds: string[] | null) {
 
 export function createOverviewRepository(pool: Pool): OverviewRepository {
   return {
+    async getSummary(userId, input) {
+      const today = getPragueToday()
+      // Bounded periods already supply a start; avoid the all-history bounds scan.
+      const bounds = input.dateFrom === null
+        ? await withWealthCache(`overview:bounds:${userId}:${walletCacheKey(input.walletIds)}`, async () => (await pool.query<BoundsRow>(boundsSql(), [userId, input.walletIds, today])).rows)
+        : []
+      const { dateFrom, dateTo, isFuture } = resolveActualOverviewRange(input, bounds[0]?.earliest_activity_date ?? null, today)
+      const granularity = resolveOverviewGranularity(input.period, dateFrom, dateTo)
+      assertOverviewBucketLimit(dateFrom, dateTo, granularity)
+      const range = { dateFrom, dateTo, granularity, ...(isFuture ? { isFuture } : {}) }
+      const empty = { range, amountCzk: 0, transactionCount: 0, transferCount: 0, category: null, trend: null }
+      if (isFuture) return empty
+      const parameters = [userId, input.walletIds, dateFrom, dateTo, input.id, input.search === null ? null : escapeLikePattern(input.search)]
+      const filter = selectionFilterSql(input.type)
+      // Trend is an enhancement: one failed chart query must not hide a successful headline.
+      const trendPromise = Promise.all([
+        pool.query<{ amount_czk: string }>(selectionPreviousSql(filter), parameters),
+        pool.query<{ bucket_date: string; amount_czk: string }>(selectionSeriesSql(filter, granularity), parameters),
+      ]).then(([previous, series]) => ({
+        previous: { amountCzk: Number(previous.rows[0]?.amount_czk ?? '0') },
+        series: series.rows.map((row) => ({ date: row.bucket_date, amountCzk: Number(row.amount_czk) })),
+      })).catch(() => null)
+      const [headline, trend] = await Promise.all([
+        pool.query<SelectionHeadlineRow>(selectionHeadlineSql(filter, input.type), parameters),
+        trendPromise,
+      ])
+      const row = headline.rows[0]
+      if (!row) return { ...empty, trend }
+      return {
+        range, amountCzk: Number(row.amount_czk), transactionCount: Number(row.transaction_count),
+        transferCount: Number(row.transfer_count),
+        category: input.type === 'category' && row.icon_key && row.color_key ? { iconKey: row.icon_key, colorKey: row.color_key } : null,
+        trend,
+      }
+    },
+
     async getOverview(userId, input) {
       const today = getPragueToday()
       const walletKey = walletCacheKey(input.walletIds)
       const bounds = await withWealthCache(`overview:bounds:${userId}:${walletKey}`, async () => (await pool.query<BoundsRow>(boundsSql(), [userId, input.walletIds, today])).rows)
       const earliestActivityDate = bounds[0]?.earliest_activity_date ?? null
-      const dateFrom = clampToToday(input.dateFrom ?? earliestActivityDate ?? today, today)
-      const dateTo = clampToToday(input.dateTo ?? today, today)
+      const { dateFrom, dateTo, isFuture } = resolveActualOverviewRange(input, earliestActivityDate, today)
       const granularity = resolveOverviewGranularity(input.period, dateFrom, dateTo)
       assertOverviewBucketLimit(dateFrom, dateTo, granularity)
+      if (isFuture) {
+        // Wealth is a stock as of the last known actual date, not a projected cash flow.
+        // Never leak today's transactions into a wholly future period; show only the
+        // latest confirmed wealth snapshot and no period series or breakdowns.
+        const snapshotRows = await withWealthCache(
+          `overview:wealth:${userId}:${walletKey}:${today}:${today}:day`,
+          async () => (await pool.query<WealthAndSeriesRow>(wealthAndSeriesSql('day'), [userId, input.walletIds, today, today])).rows,
+        )
+        return {
+          range: { dateFrom, dateTo, earliestActivityDate, granularity, isFuture: true },
+          wealth: { amountCzk: Number(snapshotRows[0]?.wealth_czk ?? '0'), changeCzk: 0 },
+          flow: { incomeCzk: 0, expenseCzk: 0, cashflowCzk: 0 },
+          wealthSeries: [], flowSeries: [], categories: [], labels: [],
+        }
+      }
       // wealthAndSeriesSql only references $1-$4 — it must get exactly that many parameters, or
       // Postgres rejects the bind ("supplies N parameters, but prepared statement requires 4").
       // The search-aware queries reference $5 too, so they need their own, longer array.
@@ -113,8 +174,8 @@ export function createOverviewRepository(pool: Pool): OverviewRepository {
       // Same cap as getOverview: the client usually sends the already-capped range from there,
       // but the server must not count future-dated activity if it doesn't.
       const today = getPragueToday()
-      const dateFrom = clampToToday(input.dateFrom, today)
-      const dateTo = clampToToday(input.dateTo, today)
+      const { dateFrom, dateTo, isFuture } = resolveActualOverviewRange(input, null, today)
+      if (isFuture) return { previous: { amountCzk: 0 }, series: [] }
       const parameters = [userId, input.walletIds, dateFrom, dateTo, input.id, input.search === null ? null : escapeLikePattern(input.search)]
       const selectionFilter = selectionFilterSql(input.type)
 
@@ -195,6 +256,37 @@ function transferSearchFilterSql(searchParam: string) {
   ))`
 }
 
+type SelectionHeadlineRow = { amount_czk: string; transaction_count: string; transfer_count: string; icon_key: string | null; color_key: string | null }
+
+function selectionHeadlineSql(selectionFilter: string, type: OverviewSelectionType) {
+  // Unlike the full overview, aggregate exactly the selected scope and never build wealth,
+  // category/label breakdowns or chart series unrelated to this card.
+  const transferCount = type === 'label' ? `(
+      select count(*)::text from transfers tr
+      join wallets source_wallet on source_wallet.user_id = tr.user_id and source_wallet.id = tr.source_wallet_id and not source_wallet.is_hidden
+      join wallets destination_wallet on destination_wallet.user_id = tr.user_id and destination_wallet.id = tr.destination_wallet_id and not destination_wallet.is_hidden
+      left join wallet_scope source_scope on source_scope.id = tr.source_wallet_id
+      left join wallet_scope destination_scope on destination_scope.id = tr.destination_wallet_id
+      where tr.user_id = $1 and tr.transfer_date between $3::date and $4::date
+        and ((source_scope.id is not null and tr.transfer_date >= source_scope.opening_balance_date)
+          or (destination_scope.id is not null and tr.transfer_date >= destination_scope.opening_balance_date))
+        and exists (select 1 from transfer_labels tl where tl.user_id = $1 and tl.transfer_id = tr.id and tl.label_id = $5::uuid)
+        and ${transferSearchFilterSql('$6')}
+    )` : "'0'::text"
+  return `with ${walletScope()}
+    select coalesce(sum(case search_category.direction when 'income' then t.amount_czk else -t.amount_czk end), 0)::text as amount_czk,
+      count(*)::text as transaction_count, ${transferCount} as transfer_count,
+      min(search_category.icon_key::text) as icon_key, min(search_category.color_key::text) as color_key
+    from transactions t
+    join wallet_scope w on w.id = t.wallet_id
+    join categories search_category on search_category.user_id = $1 and search_category.id = t.category_id
+    join wallets search_wallet on search_wallet.user_id = $1 and search_wallet.id = t.wallet_id
+    where t.user_id = $1 and t.transaction_date >= w.opening_balance_date
+      and t.transaction_date between $3::date and $4::date
+      and ${selectionFilter}
+      and ${transactionSearchFilterSql('$6')}`
+}
+
 function selectionPreviousSql(selectionFilter: string) {
   return `with ${walletScope()},
     previous_window as (
@@ -249,6 +341,13 @@ function selectionSeriesSql(selectionFilter: string, granularity: OverviewGranul
     from buckets b
     left join bucket_amounts a on a.bucket_start = b.bucket_start
     order by b.bucket_start asc`
+}
+
+export function resolveActualOverviewRange(input: Pick<OverviewInput, 'dateFrom' | 'dateTo'>, earliestActivityDate: string | null, today: string) {
+  const dateFrom = input.dateFrom ?? earliestActivityDate ?? today
+  const requestedTo = input.dateTo ?? today
+  const isFuture = dateFrom > today
+  return { dateFrom, dateTo: isFuture ? requestedTo : clampToToday(requestedTo, today), isFuture }
 }
 
 function clampToToday(value: string, today: string) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { MAX_NOTE_LENGTH } from '../../../server/src/catalog'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
@@ -8,6 +8,8 @@ import { DeleteConfirmationDialog } from '../../components/delete-confirmation-d
 import { FormSubmissionError } from '../../components/form-submission-error'
 import { LoadError } from '../../components/load-error'
 import { ScreenHeader } from '../../components/screen-header'
+import { useDraftGuard } from '../../components/draft-guard'
+import { useCreationKey } from '../../lib/creation-key'
 import { Field, FieldError, FieldLabel } from '../../components/ui/field'
 import { Input } from '../../components/ui/input'
 import { Label as FormLabel } from '../../components/ui/label'
@@ -20,7 +22,7 @@ import { listCategories, type Category, type CategoryDirection } from '../catego
 import { InlineLabelPicker } from '../labels/inline-label-picker'
 import { mergeLabels } from '../labels/label-chips'
 import { listLabels, type Label } from '../labels/api'
-import { listWallets, type Wallet } from '../wallets/api'
+import { listWalletCatalog, type WalletCatalogItem } from '../wallets/api'
 import { WalletPickerDialog } from '../wallets/wallet-picker-dialog'
 import { createTransaction, deleteTransaction, updateTransaction, type Transaction } from './api'
 import './transactions.css'
@@ -37,18 +39,25 @@ type TransactionFormValues = {
 
 type ValidationErrors = Partial<Record<'walletId' | 'categoryId' | 'amountCzk' | 'transactionDate', string>>
 
-export function TransactionFormScreen({ transaction, onCancel, onSaved, onDeleted }: { transaction?: Transaction; onCancel: () => void; onSaved: () => void; onDeleted?: () => void }) {
+export function TransactionFormScreen({ transaction, initialWalletId, requireWalletSelection = false, onCancel, onSaved, onDeleted, onOpenWalletSetup, onOpenCategorySetup }: { transaction?: Transaction; initialWalletId?: string; requireWalletSelection?: boolean; onCancel: () => void; onSaved: () => void; onDeleted?: () => void; onOpenWalletSetup?: () => void; onOpenCategorySetup?: () => void }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [wallets, setWallets] = useState<Wallet[]>([])
+  const [wallets, setWallets] = useState<WalletCatalogItem[]>([])
   const [categories, setCategories] = useState<Category[]>([])
   const [labels, setLabels] = useState<Label[]>([])
-  const [values, setValues] = useState<TransactionFormValues>(() => initialValues(transaction))
+  const [baseline, setBaseline] = useState(() => initialValues(transaction, initialWalletId))
+  const [values, setValues] = useState<TransactionFormValues>(() => initialValues(transaction, initialWalletId))
+  const [labelsAttempt, setLabelsAttempt] = useState(0)
+  const [labelsStatus, setLabelsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errors, setErrors] = useState<ValidationErrors>({})
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const writeInFlight = useRef(false)
+  const creationKey = useCreationKey()
+  const busy = isSubmitting || isDeleting
+  const { requestLeave, dialog } = useDraftGuard(JSON.stringify(values) !== JSON.stringify(baseline), busy)
 
   const selectableCategories = useMemo(() => categories.filter((category) => category.direction === values.direction), [categories, values.direction])
   const selectedCategory = categories.find((category) => category.id === values.categoryId) ?? null
@@ -60,16 +69,13 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
     async function loadFormData() {
       setStatus('loading')
       try {
-        const [walletResult, categoryResult, labelResult] = await Promise.all([listWallets(), listCategories(), listLabels({ limit: 8, sort: 'recent' })])
+        const [walletResult, categoryResult] = await Promise.all([listWalletCatalog(), listCategories()])
         if (cancelled) return
         setWallets(walletResult.items)
         setCategories(categoryResult.items)
-        setLabels(mergeLabels(transaction?.labels ?? [], labelResult.items))
-        setValues((current) => ({
-          ...current,
-          walletId: current.walletId || walletResult.items[0]?.id || '',
-          categoryId: current.categoryId,
-        }))
+        const defaultWalletId = transaction?.walletId ?? (initialWalletId ? walletResult.items.find((wallet) => wallet.id === initialWalletId)?.id ?? '' : requireWalletSelection ? '' : walletResult.items[0]?.id ?? '')
+        setBaseline((current) => ({ ...current, walletId: defaultWalletId }))
+        setValues((current) => ({ ...current, walletId: defaultWalletId }))
         setStatus('ready')
       } catch {
         if (!cancelled) setStatus('error')
@@ -78,7 +84,24 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
 
     void loadFormData()
     return () => { cancelled = true }
-  }, [loadAttempt, transaction])
+  }, [loadAttempt, transaction, initialWalletId, requireWalletSelection])
+
+  useEffect(() => {
+    let cancelled = false
+    setLabelsStatus('loading')
+    void listLabels({ limit: 8, sort: 'recent' }).then((result) => {
+      if (!cancelled) {
+        setLabels((current) => mergeLabels(mergeLabels(transaction?.labels ?? [], current), result.items))
+        setLabelsStatus('ready')
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setLabels((current) => mergeLabels(transaction?.labels ?? [], current))
+        setLabelsStatus('error')
+      }
+    })
+    return () => { cancelled = true }
+  }, [labelsAttempt, transaction])
 
   function changeDirection(direction: CategoryDirection) {
     setValues((current) => ({ ...current, direction, categoryId: '' }))
@@ -86,6 +109,7 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (writeInFlight.current || status !== 'ready') return
     const nextErrors: ValidationErrors = {}
     const amountCzk = parseAmountCzk(values.amountCzk)
     if (!values.walletId) nextErrors.walletId = 'Vyber peněženku.'
@@ -97,21 +121,25 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
     setSubmissionError(null)
     if (Object.keys(nextErrors).length > 0 || amountCzk === null) return
 
+    writeInFlight.current = true
     setIsSubmitting(true)
     try {
       const input = { walletId: values.walletId, categoryId: values.categoryId, amountCzk, transactionDate: values.transactionDate, note: values.note.trim() || null, labelIds: values.labelIds }
       if (transaction) await updateTransaction(transaction.id, input)
-      else await createTransaction(input)
+      else await createTransaction(input, creationKey.forPayload(input))
+      creationKey.clear()
       onSaved()
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : 'Transakci se nepodařilo uložit.')
     } finally {
+      writeInFlight.current = false
       setIsSubmitting(false)
     }
   }
 
   async function handleDelete() {
-    if (!transaction || !onDeleted) return
+    if (!transaction || !onDeleted || writeInFlight.current) return
+    writeInFlight.current = true
     setDeleteError(null)
     setIsDeleting(true)
     try {
@@ -120,6 +148,7 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : 'Transakci se nepodařilo smazat.')
     } finally {
+      writeInFlight.current = false
       setIsDeleting(false)
     }
   }
@@ -129,11 +158,12 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
       title={transaction ? 'Upravit transakci' : 'Nová transakce'}
       titleId="transaction-form-title"
       backLabel="Zpět na transakce"
-      onBack={onCancel}
-      action={transaction ? <DeleteConfirmationDialog title="Smazat transakci?" description="Tato transakce bude trvale smazána." triggerLabel="Smazat transakci" isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
+      onBack={() => requestLeave(onCancel)}
+      backDisabled={busy}
+      action={transaction ? <DeleteConfirmationDialog title="Smazat transakci?" description="Tato transakce bude trvale smazána." triggerLabel="Smazat transakci" disabled={busy} isDeleting={isDeleting} error={deleteError} onConfirm={() => void handleDelete()} /> : undefined}
     />
     {status === 'error' ? <LoadError title="Formulář se nepodařilo načíst" onRetry={() => setLoadAttempt((attempt) => attempt + 1)} /> : null}
-    {status !== 'error' ? <form className="transaction-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+    {status !== 'error' ? <form className="transaction-form" onSubmit={(event) => void handleSubmit(event)} noValidate aria-busy={busy}><fieldset className="transaction-form-fields" disabled={busy}>
       {submissionError ? <FormSubmissionError subject="Transakci" action={transaction ? 'edit' : 'save'} message={submissionError} /> : null}
       <ToggleGroup type="single" value={values.direction} onValueChange={(next) => { if (next) changeDirection(next as CategoryDirection) }} width="full" className="transaction-direction" aria-label="Typ transakce">
         <ToggleGroupItem value="expense">Výdaj</ToggleGroupItem>
@@ -154,7 +184,8 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
           <FieldError match={Boolean(errors.walletId)}>{errors.walletId}</FieldError>
         </Field>
       </div>
-      {status === 'loading' ? <div className="transaction-labels"><FormLabel>Štítky</FormLabel><Skeleton className="h-9 w-32" /></div> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
+      {labelsStatus === 'loading' ? <div className="transaction-labels"><FormLabel>Štítky</FormLabel><Skeleton className="h-9 w-32" /></div> : <InlineLabelPicker labels={labels} selectedIds={values.labelIds} onLabelsChange={setLabels} onValueChange={(labelIds) => setValues((current) => ({ ...current, labelIds }))} />}
+      {labelsStatus === 'error' ? <LoadError title="Nabídku štítků se nepodařilo načíst" layout="inline" onRetry={() => setLabelsAttempt((attempt) => attempt + 1)} /> : null}
       <section className="transaction-details" aria-label="Další podrobnosti">
         <Field invalid={Boolean(errors.transactionDate)}>
           <FieldLabel>Datum</FieldLabel>
@@ -167,10 +198,11 @@ export function TransactionFormScreen({ transaction, onCancel, onSaved, onDelete
         </Field>
       </section>
       <Button type="submit" size="lg" className="transaction-form-submit" loading={isSubmitting} disabled={status === 'loading' || wallets.length === 0 || selectableCategories.length === 0}>{transaction ? 'Uložit změny' : 'Uložit transakci'}</Button>
-      {wallets.length === 0 || selectableCategories.length === 0 ? <p className="transaction-form-hint">Pro uložení potřebuješ alespoň jednu peněženku a kategorii pro tento typ transakce.</p> : null}
+      {status === 'ready' && (wallets.length === 0 || selectableCategories.length === 0) ? <div className="transaction-form-setup"><p className="transaction-form-hint">Pro uložení potřebuješ alespoň jednu peněženku a kategorii pro tento typ transakce.</p>{wallets.length === 0 && onOpenWalletSetup ? <Button type="button" variant="outline" onClick={() => requestLeave(onOpenWalletSetup)}>Přidat peněženku</Button> : null}{selectableCategories.length === 0 && onOpenCategorySetup ? <Button type="button" variant="outline" onClick={() => requestLeave(onOpenCategorySetup)}>Spravovat kategorie</Button> : null}</div> : null}
       {transaction && deleteError ? <FormSubmissionError subject="Transakci" action="delete" message={deleteError} /> : null}
-    </form> : null}
+    </fieldset></form> : null}
+    {dialog}
   </section>
 }
 
-function initialValues(transaction?: Transaction): TransactionFormValues { return { direction: transaction?.direction ?? 'expense', walletId: transaction?.walletId ?? '', categoryId: transaction?.categoryId ?? '', amountCzk: transaction ? String(transaction.amountCzk) : '', transactionDate: transaction?.transactionDate ?? getPragueToday(), note: transaction?.note ?? '', labelIds: transaction?.labels.map((label) => label.id) ?? [] } }
+function initialValues(transaction?: Transaction, initialWalletId?: string): TransactionFormValues { return { direction: transaction?.direction ?? 'expense', walletId: transaction?.walletId ?? initialWalletId ?? '', categoryId: transaction?.categoryId ?? '', amountCzk: transaction ? String(transaction.amountCzk) : '', transactionDate: transaction?.transactionDate ?? getPragueToday(), note: transaction?.note ?? '', labelIds: transaction?.labels.map((label) => label.id) ?? [] } }

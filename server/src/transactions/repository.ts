@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import type { CategoryDirection } from '../catalog.js'
 import { withTransaction } from '../database.js'
+import { createdReceipt, deleteFinancialResource, requiredReceiptId, withIdempotentCreation } from '../idempotency.js'
 import { DomainError } from '../management/domain.js'
 import type { TransactionInput, TransactionUpdateInput } from './domain.js'
 import { invalidateWealthCache } from '../wealth-cache.js'
@@ -27,7 +28,7 @@ export type Transaction = {
 }
 
 export type TransactionRepository = {
-  createTransaction(userId: string, input: TransactionInput): Promise<Transaction>
+  createTransaction(userId: string, input: TransactionInput, key?: string): Promise<Transaction>
   updateTransaction(userId: string, transactionId: string, input: TransactionUpdateInput): Promise<Transaction | null>
   deleteTransaction(userId: string, transactionId: string): Promise<boolean>
 }
@@ -52,8 +53,8 @@ type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>
 
 export function createTransactionRepository(pool: Pool): TransactionRepository {
   return {
-    async createTransaction(userId, input) {
-      const transaction = await withTransaction(pool, async (client) => {
+    async createTransaction(userId, input, key) {
+      const transaction = await withIdempotentCreation(pool, userId, 'transaction', key, input, async (client) => {
         const created = await client.query<{ id: string }>(
           `insert into transactions (user_id, wallet_id, category_id, amount_czk, transaction_date, note)
            values ($1, $2, $3, $4, $5, $6)
@@ -64,7 +65,7 @@ export function createTransactionRepository(pool: Pool): TransactionRepository {
         if (!transactionId) throw new Error('Vytvoření transakce nevrátilo ID.')
         await replaceTransactionLabels(client, userId, transactionId, input.labelIds)
         return requireTransaction(client, userId, transactionId)
-      })
+      }, (result) => createdReceipt(result.id), (client, receipt) => requireTransaction(client, userId, requiredReceiptId(receipt)))
       invalidateWealthCache()
       return transaction
     },
@@ -104,12 +105,9 @@ export function createTransactionRepository(pool: Pool): TransactionRepository {
     },
 
     async deleteTransaction(userId, transactionId) {
-      const result = await pool.query(
-        `delete from transactions where user_id = $1 and id = $2 returning id`,
-        [userId, transactionId],
-      )
-      if (result.rows[0]) invalidateWealthCache()
-      return Boolean(result.rows[0])
+      const deleted = await deleteFinancialResource(pool, userId, 'transaction', transactionId)
+      if (deleted) invalidateWealthCache()
+      return deleted
     },
   }
 }

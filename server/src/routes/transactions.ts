@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify'
 import type { AuthGuard } from '../auth.js'
+import { parseIdempotencyKey } from '../idempotency.js'
 import { DomainError, parseUuid } from '../management/domain.js'
 import {
   parseCreateTransaction,
@@ -10,7 +11,11 @@ import type { TransactionRepository } from '../transactions/repository.js'
 export function createTransactionRoutes(repository: TransactionRepository, requireAuth: AuthGuard): FastifyPluginAsync {
   return async function transactionRoutes(app) {
     app.post('/api/transactions', { preHandler: requireAuth }, async (request, reply) => {
-      const transaction = await repository.createTransaction(request.authUser.id, parseCreateTransaction(request.body))
+      const input = parseCreateTransaction(request.body)
+      const key = parseIdempotencyKey(request.headers['idempotency-key'])
+      const transaction = key
+        ? await repository.createTransaction(request.authUser.id, input, key)
+        : await repository.createTransaction(request.authUser.id, input)
       return reply.code(201).send(transaction)
     })
 

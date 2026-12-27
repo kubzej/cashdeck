@@ -43,6 +43,7 @@ async function openWalletEdit(page: Parameters<typeof mockAuthAndApi>[0]) {
   await page.goto('/')
   await signIn(page)
   await page.getByRole('button', { name: 'Peněženky' }).click()
+  await page.getByRole('button', { name: `Možnosti peněženky ${wallet.name}` }).click()
   await page.getByRole('button', { name: `Spravovat peněženku ${wallet.name}` }).click()
   return walletApi
 }

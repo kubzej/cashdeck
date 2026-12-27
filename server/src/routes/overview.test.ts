@@ -17,6 +17,7 @@ const requireTestAuth: AuthGuard = async (request: FastifyRequest, reply: Fastif
 
 function createRepository(): OverviewRepository {
   return {
+    getSummary: vi.fn().mockResolvedValue({ range: { dateFrom: '2026-08-01', dateTo: '2026-08-20', granularity: 'day' }, amountCzk: 12000, transactionCount: 7, transferCount: 0, category: null, trend: null }),
     getOverview: vi.fn().mockResolvedValue({ range: { dateFrom: '2026-08-01', dateTo: '2026-08-20', earliestActivityDate: '2025-01-01', granularity: 'day' }, wealth: { amountCzk: 150_000, changeCzk: 12_000 }, flow: { incomeCzk: 70_000, expenseCzk: 58_000, cashflowCzk: 12_000 }, wealthSeries: [], flowSeries: [], categories: [], labels: [] }),
     getSelectionTrend: vi.fn().mockResolvedValue({ previous: { amountCzk: -9_000 }, series: [{ date: '2026-08-01', amountCzk: -3_000 }] }),
   }
@@ -58,5 +59,20 @@ test('rejects malformed and anonymous selection trend requests', async () => {
   expect((await app.inject({ method: 'GET', url: '/api/overview/selection?type=invalid&id=x&dateFrom=2026-08-01&dateTo=2026-08-31&granularity=day', headers: { authorization: 'Bearer test-token' } })).statusCode).toBe(400)
   expect((await app.inject({ method: 'GET', url: '/api/overview/selection?type=category&id=c00f7a6a-d0c1-4f08-9bd4-643415bef124&dateFrom=2026-08-01&dateTo=2026-08-31&granularity=day' })).statusCode).toBe(401)
   expect(repository.getSelectionTrend).not.toHaveBeenCalled()
+  await app.close()
+})
+
+test('reads lightweight selection headline and trend in one authenticated request', async () => {
+  const repository = createRepository()
+  const app = await createApp({ config, database: { end: vi.fn() } as unknown as Pool, overviewRepository: repository, requireAuth: requireTestAuth })
+  const url = `/api/overview/summary?type=category&id=${walletId}&period=month&dateFrom=2026-08-01&dateTo=2026-08-31&search=Oneplay`
+  const response = await app.inject({ method: 'GET', url, headers: { authorization: 'Bearer test-token' } })
+  expect(response.statusCode).toBe(200)
+  expect(response.json()).toMatchObject({ amountCzk: 12000, transactionCount: 7, trend: null })
+  expect(response.json()).not.toHaveProperty('wealthSeries')
+  expect(repository.getSummary).toHaveBeenCalledWith(userId, { type: 'category', id: walletId, period: 'month', walletIds: null, dateFrom: '2026-08-01', dateTo: '2026-08-31', search: 'Oneplay' })
+  expect(repository.getOverview).not.toHaveBeenCalled()
+  expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401)
+  expect((await app.inject({ method: 'GET', url: '/api/overview/summary?type=invalid&period=all', headers: { authorization: 'Bearer test-token' } })).statusCode).toBe(400)
   await app.close()
 })

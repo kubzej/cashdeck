@@ -1,4 +1,4 @@
-import { MAX_NOTE_LENGTH } from './catalog.js'
+import { MAX_NOTE_LENGTH, MAX_SEARCH_LENGTH } from './catalog.js'
 import { DomainError, parseUuid, parseWholeCzk } from './management/domain.js'
 
 // Request-input parsers and DB-row helpers shared by every feature module. They used to be
@@ -19,7 +19,7 @@ export function parseSearch(value: unknown) {
   if (typeof value !== 'string') throw new DomainError(400, 'Hledání není platné.')
   const search = value.trim()
   if (!search) return null
-  if (search.length > 100) throw new DomainError(400, 'Hledání může mít nejvýše 100 znaků.')
+  if (search.length > MAX_SEARCH_LENGTH) throw new DomainError(400, `Hledání může mít nejvýše ${MAX_SEARCH_LENGTH} znaků.`)
   return search
 }
 

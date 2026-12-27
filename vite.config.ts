@@ -16,14 +16,14 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'cashdeck-mark.svg'],
+      includeAssets: ['cashdeck-mark.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Cashdeck',
         short_name: 'Cashdeck',
         description: 'Osobní přehled financí.',
         lang: 'cs-CZ',
         theme_color: '#0f766e',
-        background_color: '#f6faf9',
+        background_color: '#f7f7f6',
         display: 'standalone',
         orientation: 'portrait-primary',
         icons: [
@@ -37,6 +37,11 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
+        // Precache the Czech-relevant Latin and Latin-ext fonts. Other glyphs remain
+        // available through Fontsource's unicode-range CSS on demand, without costing
+        // every first-time PWA installation an extra download. Keep versioned chunks
+        // precached together so a running app doesn't miss a lazy chunk after an update.
+        globIgnores: ['**/node_modules/**/*', '**/*-cyrillic*-wght-normal-*.woff2', '**/*-vietnamese-wght-normal-*.woff2', '**/*-symbols2-wght-normal-*.woff2'],
       },
     }),
   ],

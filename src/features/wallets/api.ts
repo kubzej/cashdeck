@@ -1,3 +1,4 @@
+import { readCatalog } from '../../lib/catalog-cache'
 import { apiRequest } from '../../lib/api-client'
 import { colorKeys, walletTypes, type ColorKey, type WalletType } from '../../../server/src/catalog'
 
@@ -21,6 +22,12 @@ export type Wallet = {
   openingBalanceLocked: boolean
 }
 
+export type WalletCatalogItem = Pick<Wallet, 'id' | 'name' | 'colorKey' | 'walletType' | 'openingBalanceDate' | 'isHidden'>
+
+export function listWalletCatalog() {
+  return readCatalog('wallets', 'visible', () => apiRequest<{ items: WalletCatalogItem[] }>('/wallets/catalog'))
+}
+
 export type CreateWalletInput = Pick<Wallet, 'name' | 'colorKey' | 'openingBalanceCzk' | 'openingBalanceDate'> & Partial<Pick<Wallet, 'walletType' | 'countsTowardIndependence' | 'availableNow'>>
 export type UpdateWalletInput = Partial<CreateWalletInput> & { isHidden?: boolean }
 
@@ -40,9 +47,10 @@ export async function listWallets({ includeHidden = false }: { includeHidden?: b
   return apiRequest<{ items: Wallet[] }>(`/wallets${query}`)
 }
 
-export async function createWallet(input: CreateWalletInput) {
+export async function createWallet(input: CreateWalletInput, key?: string) {
   return apiRequest<Wallet>('/wallets', {
     method: 'POST',
+    ...(key ? { headers: { 'Idempotency-Key': key } } : {}),
     body: JSON.stringify(input),
   })
 }
@@ -65,9 +73,10 @@ export async function deleteWallet(walletId: string) {
   await apiRequest<void>(`/wallets/${walletId}`, { method: 'DELETE' })
 }
 
-export async function createBalanceAdjustment(walletId: string, actualBalanceCzk: number) {
+export async function createBalanceAdjustment(walletId: string, actualBalanceCzk: number, key?: string) {
   return apiRequest<BalanceAdjustmentResult>(`/wallets/${walletId}/balance-adjustments`, {
     method: 'POST',
+    ...(key ? { headers: { 'Idempotency-Key': key } } : {}),
     body: JSON.stringify({ actualBalanceCzk }),
   })
 }

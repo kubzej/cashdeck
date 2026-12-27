@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify'
 import type { AuthGuard } from '../auth.js'
+import { parseIdempotencyKey } from '../idempotency.js'
 import {
   asRecord,
   assertOnlyKeys,
@@ -37,7 +38,11 @@ export function createManagementRoutes(repository: ManagementRepository, require
     })
 
     app.post('/api/wallets', { preHandler: requireAuth }, async (request, reply) => {
-      const wallet = await repository.createWallet(request.authUser.id, parseCreateWallet(request.body))
+      const input = parseCreateWallet(request.body)
+      const key = parseIdempotencyKey(request.headers['idempotency-key'])
+      const wallet = key
+        ? await repository.createWallet(request.authUser.id, input, key)
+        : await repository.createWallet(request.authUser.id, input)
       return reply.code(201).send(wallet)
     })
 
@@ -68,7 +73,11 @@ export function createManagementRoutes(repository: ManagementRepository, require
 
   app.post('/api/wallets/:walletId/balance-adjustments', { preHandler: requireAuth }, async (request, reply) => {
     const walletId = parseUuid((request.params as Record<string, unknown>).walletId, 'ID peněženky')
-    const result = await repository.createBalanceAdjustment(request.authUser.id, walletId, parseActualBalance(request.body))
+    const actualBalanceCzk = parseActualBalance(request.body)
+    const key = parseIdempotencyKey(request.headers['idempotency-key'])
+    const result = key
+      ? await repository.createBalanceAdjustment(request.authUser.id, walletId, actualBalanceCzk, key)
+      : await repository.createBalanceAdjustment(request.authUser.id, walletId, actualBalanceCzk)
     if (!result) throw new DomainError(404, 'Peněženka neexistuje.')
     return reply.code(result.adjustment ? 201 : 200).send(result)
   })

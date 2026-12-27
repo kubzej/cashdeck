@@ -19,7 +19,7 @@ test('new and edit transaction forms keep the same layout and load their data on
   const formDataRequests = new Map<string, number>()
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname
-    if (request.method() === 'GET' && ['/api/wallets', '/api/categories', '/api/labels'].includes(pathname)) formDataRequests.set(pathname, (formDataRequests.get(pathname) ?? 0) + 1)
+    if (request.method() === 'GET' && ['/api/wallets/catalog', '/api/categories', '/api/labels'].includes(pathname)) formDataRequests.set(pathname, (formDataRequests.get(pathname) ?? 0) + 1)
   })
 
   await page.goto('/')
@@ -27,21 +27,21 @@ test('new and edit transaction forms keep the same layout and load their data on
   await expect.poll(() => formRequestCount(formDataRequests)).toBe(1)
   const countBeforeNewForm = formRequestCount(formDataRequests)
 
-  const transactionFab = page.getByRole('button', { name: 'Přidat záznam' })
-  await expect(transactionFab).toBeVisible()
-  await expect(transactionFab).toHaveClass(/transaction-fab/)
-  const fabBounds = await transactionFab.boundingBox()
+  const addButton = page.getByRole('button', { name: 'Přidat záznam' })
+  await expect(addButton).toBeVisible()
+  await expect(addButton).toHaveClass(/transaction-add-button/)
+  const addBounds = await addButton.boundingBox()
   const navBounds = await page.locator('.bottom-nav').boundingBox()
-  expect(fabBounds).not.toBeNull()
+  expect(addBounds).not.toBeNull()
   expect(navBounds).not.toBeNull()
-  expect(fabBounds!.y + fabBounds!.height).toBeLessThan(navBounds!.y)
+  expect(addBounds!.y + addBounds!.height).toBeLessThan(navBounds!.y)
 
-  await transactionFab.click()
+  await addButton.click()
   await page.getByRole('button', { name: 'Transakce', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Nová transakce' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Běžný účet' })).toBeVisible()
   const newLayout = await formLayout(page)
-  await expect.poll(() => formRequestCount(formDataRequests) - countBeforeNewForm).toBe(3)
+  await expect.poll(() => formRequestCount(formDataRequests) - countBeforeNewForm).toBe(2)
 
   await page.getByRole('button', { name: 'Zpět na transakce' }).click()
   await expect(page.getByRole('listitem').filter({ hasText: 'Jídlo' })).toBeVisible()
@@ -54,7 +54,7 @@ test('new and edit transaction forms keep the same layout and load their data on
   await page.waitForTimeout(150)
 
   expect(editLayout).toEqual(newLayout)
-  expect(formRequestCount(formDataRequests) - countBeforeEdit).toBe(3)
+  expect(formRequestCount(formDataRequests) - countBeforeEdit).toBe(0)
 })
 
 async function formLayout(page: Page) {
