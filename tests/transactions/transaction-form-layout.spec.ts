@@ -29,7 +29,7 @@ test('new and edit transaction forms keep the same layout and load their data on
 
   const addButton = page.getByRole('button', { name: 'Přidat záznam' })
   await expect(addButton).toBeVisible()
-  await expect(addButton).toHaveClass(/transaction-add-button/)
+  await expect(addButton).toHaveClass(/transaction-fab/)
   const addBounds = await addButton.boundingBox()
   const navBounds = await page.locator('.bottom-nav').boundingBox()
   expect(addBounds).not.toBeNull()
@@ -39,6 +39,7 @@ test('new and edit transaction forms keep the same layout and load their data on
   await addButton.click()
   await page.getByRole('button', { name: 'Transakce', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Nová transakce' })).toBeVisible()
+  await expect(addButton).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Běžný účet' })).toBeVisible()
   const newLayout = await formLayout(page)
   await expect.poll(() => formRequestCount(formDataRequests) - countBeforeNewForm).toBe(2)

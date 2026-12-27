@@ -119,6 +119,11 @@
   padding: 0 1rem calc(1.5rem + env(safe-area-inset-bottom));
 }
 
+/* Leave the bottommost feed item or pagination button fully above the FAB. */
+.app-content--transaction-fab {
+  padding-bottom: calc(11rem + env(safe-area-inset-bottom));
+}
+
 .transactions-shell-content { display: contents; }
 .transactions-shell-content[hidden] { display: none; }
 .screen-loading { display: grid; gap: 1rem; padding-block: 1rem; }
@@ -214,4 +219,20 @@
 .bottom-nav__item--active .bottom-nav__icon {
   background: color-mix(in oklab, var(--color-primary) 15%, transparent);
   color: var(--color-primary);
+}
+
+.transaction-fab {
+  position: fixed;
+  right: max(calc(1rem + env(safe-area-inset-right)), calc((100vw - 28rem) / 2 + 1rem));
+  bottom: calc(5.75rem + env(safe-area-inset-bottom));
+  z-index: 20;
+  width: 4rem;
+  height: 4rem;
+  border-radius: var(--radius-full);
+  box-shadow: 0 0.75rem 1.5rem color-mix(in oklab, var(--color-primary) 28%, transparent);
+}
+
+.transaction-fab svg {
+  width: 1.75rem;
+  height: 1.75rem;
 }

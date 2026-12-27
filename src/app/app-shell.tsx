@@ -67,6 +67,8 @@ export function AppShell() {
   const creationWalletId = creationWallets.length === 1 ? creationWallets[0] : undefined
   const isDetailScreen = (activeNav === 'wallets' && walletView !== 'list') || (activeNav === 'transactions' && (transactionView !== 'list' || transferView !== 'list')) || (activeNav === 'settings' && settingsView !== 'index') || (activeNav === 'independence' && isIndependenceSettingsOpen)
 
+  const showTransactionFab = !isDetailScreen && activeNav === 'transactions'
+
   // A detail always opens at the top. Returning to the mounted list restores the previous
   // position before paint, instead of sending the user back to the first of many loaded pages.
   useLayoutEffect(() => {
@@ -116,7 +118,7 @@ export function AppShell() {
   return (
     <div className="app-shell">
       <div className="app-main">
-        <main className={`app-content${isDetailScreen ? ' app-content--form' : ''}`}>
+        <main className={`app-content${isDetailScreen ? ' app-content--form' : ''}${showTransactionFab ? ' app-content--transaction-fab' : ''}`}>
           <ErrorBoundary layout="panel" resetKey={`${activeNav}:${walletView}:${transactionView}:${transferView}:${settingsView}:${isIndependenceSettingsOpen}`}>
             <Suspense fallback={<div aria-label="Načítání obrazovky" className="screen-loading"><Skeleton className="h-12 w-full" /><Skeleton className="h-24 w-full" /><Skeleton className="h-12 w-full" /></div>}>
             {walletView === 'new' ? <WalletFormScreen onCancel={() => setWalletView('list')} onSaved={() => setWalletView('list')} /> : null}
@@ -141,14 +143,12 @@ export function AppShell() {
             </> : null}
             </Suspense>
             {activeNav === 'transactions' ? <div className="transactions-shell-content" hidden={isDetailScreen}>
-              <div className="screen-heading screen-heading--action">
-                <h1>Transakce</h1>
-                <Button variant="default" size="icon" className="transaction-add-button" aria-label="Přidat záznam" onClick={() => setIsAddActivityOpen(true)}><Plus aria-hidden="true" /></Button>
-              </div>
+              <div className="screen-heading"><h1>Transakce</h1></div>
               <TransactionsScreen revision={feedRevision} initialWalletId={transactionWalletId ?? undefined} initialFilters={listFilters ?? plannedFilters ?? undefined} onFiltersChange={setListFilters} fixedSelection={feedSelection ?? undefined} onResetFilters={() => { setTransactionWalletId(null); setPlannedFilters(null); setFeedSelection(null) }} onOpenPlanned={(filters) => openFromList(() => { setPlannedFilters(filters); setTransactionView('planned') })} onSelectTransaction={(transaction) => openFromList(() => { setSelectedTransaction(transaction); setTransactionReturnView('list'); setTransactionView('edit') })} onSelectTransfer={(transfer) => openFromList(() => { setSelectedTransfer(transfer); setTransactionReturnView('list'); setTransferView('edit') })} />
             </div> : null}
           </ErrorBoundary>
         </main>
+        {showTransactionFab ? <Button size="icon" className="transaction-fab" aria-label="Přidat záznam" onClick={() => setIsAddActivityOpen(true)}><Plus aria-hidden="true" /></Button> : null}
         {!isDetailScreen ? <nav className="bottom-nav" aria-label="Hlavní navigace">{navItems.map(({ key, label, icon: Icon }) => <Button key={key} variant="ghost" size="sm" className={`bottom-nav__item${key === activeNav ? ' bottom-nav__item--active' : ''}`} aria-current={key === activeNav ? 'page' : undefined} onClick={() => selectNavigation(key)}><span className="bottom-nav__icon"><Icon aria-hidden={true} /></span><span>{label}</span></Button>)}</nav> : null}
         <AddActivityDialog open={isAddActivityOpen} onOpenChange={setIsAddActivityOpen} onCreateTransaction={() => openFromList(() => setTransactionView('new'))} onCreateTransfer={() => openFromList(() => setTransferView('new'))} />
       </div>
