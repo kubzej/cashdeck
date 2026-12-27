@@ -23,13 +23,3 @@
 .planned-row--recurring [data-slot='list-item-title'] { color: var(--color-muted-foreground); }
 .planned-row--recurring .planned-row__icon { opacity: 0.72; }
 .planned-row--recurring .planned-row__recurring { color: var(--color-muted-foreground); }
-.planned-summary { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto 1rem; width: 100%; align-items: center; gap: 0.625rem; padding: 0.75rem; color: var(--color-foreground); text-align: left; }
-[data-slot='card'].planned-summary:hover { background: color-mix(in oklab, var(--color-primary) 6%, var(--color-card)); }
-.planned-summary > svg:first-child { width: 2.5rem; height: 2.5rem; padding: 0.625rem; border-radius: var(--radius-md); background: color-mix(in oklab, var(--color-primary) 10%, var(--color-card)); color: var(--color-primary); }
-.planned-summary__content { display: grid; gap: 0.125rem; min-width: 0; }
-.planned-summary__content strong { font-size: 0.9375rem; font-weight: 650; }
-.planned-summary__content small { color: var(--color-muted-foreground); font-size: 0.75rem; }
-.planned-summary__amount { color: var(--color-positive); font-family: var(--font-mono); font-size: 0.9375rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.planned-summary__amount--expense { color: var(--color-negative); }
-.planned-summary > svg:last-child { width: 1rem; height: 1rem; color: var(--color-muted-foreground); }
-.planned-summary--loading { pointer-events: none; }

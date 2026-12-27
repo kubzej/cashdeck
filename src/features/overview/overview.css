@@ -1,4 +1,4 @@
-.overview-screen, .overview-content, .overview-skeleton { display: grid; gap: 1.125rem; }
+.overview-screen, .overview-content { display: grid; gap: 1.125rem; }
 .overview-feedback { margin-block: 1rem; }
 .overview-mode [data-slot='toggle-group-item'] { min-width: 0; padding-inline: 0.375rem; font-size: 0.8125rem; }
 .overview-hero { display: grid; min-width: 0; gap: 1rem; padding: 1rem; }

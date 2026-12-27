@@ -1,4 +1,5 @@
 import { Skeleton } from '../../components/ui/skeleton'
+import './overview-skeleton.css'
 
 export function OverviewSkeleton() {
   return <div className="overview-skeleton" aria-label="Načítání přehledu">

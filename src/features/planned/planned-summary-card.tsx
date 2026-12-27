@@ -8,6 +8,7 @@ import { formatCzk } from '../../lib/format-czk'
 import type { FeedFilterValue } from '../feed/feed-filters'
 import { getPlannedSummary, type PlannedSummary } from './api'
 import { resolvePlannedRange } from './planned-range'
+import './planned-summary-card.css'
 
 export function PlannedSummaryCard({ filters, selection, onOpen }: { filters: FeedFilterValue; selection?: { type: 'category' | 'label'; id: string }; onOpen: () => void }) {
   const range = useMemo(() => resolvePlannedRange(filters), [filters])
